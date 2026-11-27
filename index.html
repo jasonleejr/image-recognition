@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="在瀏覽器中執行的影像辨識系統：物件偵測、用文字找物件、影像分類、自訂文字分類、自訂辨識">
+  <title>影像辨識系統</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231d1d1f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5'/%3E%3Cpath d='M9 12h6M12 9v6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <!--
+    AI 函式庫：Transformers.js 4.3.2（2026-10-27 發布）與它內建的 ONNX Runtime Web 1.31.0-dev。
+    三個從 CDN 下載的程式檔（函式庫本體、ONNX Runtime 的 .mjs 與 .wasm）的固定網址與 SRI 雜湊都在
+    js/core/catalog.js 的 RUNTIME；js/app/models.js 第一次需要模型時才用 fetch(…, { integrity }) 下載、
+    驗證通過後才執行（背景 Worker 與多執行緒 Worker 也只載入驗證過的同一份內容）。
+  -->
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5" />
+          <path d="M9 12h6M12 9v6" />
+        </svg>
+        <span class="brand-name">影像辨識系統</span>
+        <span class="build">v2.0 · Transformers.js 4.3.2</span>
+      </div>
+      <p class="status" id="status" role="status" aria-live="polite" data-tone="busy">準備中…</p>
+    </div>
+  </header>
+
+  <section class="hero" aria-labelledby="hero-title">
+    <p class="hero-kicker">5 種辨識模型</p>
+    <h1 class="hero-title" id="hero-title">在瀏覽器裡，<br>看懂每一張影像。</h1>
+    <p class="hero-copy">物件偵測、用文字找物件、影像分類、自訂文字分類、自訂辨識。每一種都用能在瀏覽器執行的最強公開模型；影像只在你的裝置上處理，不上傳、也不需要金鑰。</p>
+    <p class="hero-links">
+      <a class="btn primary" href="#workbench">開始辨識</a>
+      <a class="text-link" href="#sources">模型與資料來源</a>
+    </p>
+  </section>
+
+  <main class="workbench" id="workbench">
+  <nav class="tabs" role="tablist" aria-label="辨識模式">
+    <button class="tab" role="tab" id="tab-detect" data-mode="detect" aria-selected="true" aria-controls="panel-detect"><span class="tab-no">01</span>物件偵測</button>
+    <button class="tab" role="tab" id="tab-find" data-mode="find" aria-selected="false" aria-controls="panel-find" tabindex="-1"><span class="tab-no">02</span>用文字找物件</button>
+    <button class="tab" role="tab" id="tab-classify" data-mode="classify" aria-selected="false" aria-controls="panel-classify" tabindex="-1"><span class="tab-no">03</span>影像分類</button>
+    <button class="tab" role="tab" id="tab-describe" data-mode="describe" aria-selected="false" aria-controls="panel-describe" tabindex="-1"><span class="tab-no">04</span>自訂文字分類</button>
+    <button class="tab" role="tab" id="tab-custom" data-mode="custom" aria-selected="false" aria-controls="panel-custom" tabindex="-1"><span class="tab-no">05</span>自訂辨識</button>
+  </nav>
+
+  <div class="layout">
+    <section class="viewer-card" aria-label="影像畫面">
+      <div class="viewer" id="viewer">
+        <canvas id="stage" hidden></canvas>
+        <div class="placeholder" id="placeholder">
+          <p class="placeholder-title">沒有影像輸入</p>
+          <p>按「開啟攝影機」，或把圖片<strong>拖曳</strong>、<strong>貼上</strong>（Ctrl+V）到這裡</p>
+        </div>
+        <span class="fps" id="fps" aria-live="off"></span>
+        <div class="gate" id="gate" role="dialog" aria-labelledby="gate-title" aria-describedby="gate-text" hidden>
+          <p class="gate-title" id="gate-title"></p>
+          <p class="gate-text" id="gate-text"></p>
+          <div class="button-row">
+            <button class="btn primary" id="gate-accept" type="button">下載並使用</button>
+            <button class="btn" id="gate-light" type="button" hidden></button>
+          </div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button class="btn primary" id="btn-camera" type="button">開啟攝影機</button>
+        <select id="camera-select" class="select" aria-label="選擇攝影機" hidden></select>
+        <label class="btn">上傳圖片<input type="file" id="file-input" class="visually-hidden" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp"></label>
+        <label class="check"><input type="checkbox" id="mirror" checked disabled> 鏡像</label>
+        <span class="toolbar-gap"></span>
+        <button class="btn" id="btn-pause" type="button" disabled>暫停</button>
+        <button class="btn" id="btn-snapshot" type="button" disabled>擷取並記錄</button>
+        <button class="btn" id="btn-download" type="button" disabled>下載截圖</button>
+      </div>
+      <video id="video" playsinline muted hidden></video>
+    </section>
+
+    <aside class="panel">
+      <section class="panel-section" data-panel="detect" id="panel-detect" role="tabpanel" aria-labelledby="tab-detect">
+        <h2>物件偵測 <small>COCO 80 類 · 中文名稱</small></h2>
+        <div class="field">
+          <label for="detect-model">模型</label>
+          <select class="select" id="detect-model"></select>
+          <p class="spec" id="detect-spec"></p>
+        </div>
+        <div class="field">
+          <label for="detect-threshold">信心門檻 <output id="detect-threshold-value" for="detect-threshold">50%</output></label>
+          <input type="range" id="detect-threshold" min="10" max="95" step="5" value="50">
+        </div>
+        <div class="field">
+          <label for="detect-max">最多偵測數量</label>
+          <input type="number" class="input" id="detect-max" min="1" max="100" value="30">
+        </div>
+        <p class="summary" id="detect-summary">等待影像…</p>
+        <ul class="count-list" id="detect-list"></ul>
+      </section>
+
+      <section class="panel-section" data-panel="find" id="panel-find" role="tabpanel" aria-labelledby="tab-find" hidden>
+        <h2>用文字找物件 <small>不限類別 · 需附英文</small></h2>
+        <div class="field">
+          <label for="find-model">模型</label>
+          <select class="select" id="find-model"></select>
+          <p class="spec" id="find-spec"></p>
+        </div>
+        <div class="field">
+          <label for="find-targets">要找的東西（每行一個，格式：中文=english）</label>
+          <textarea class="input" id="find-targets" rows="5" spellcheck="false"></textarea>
+          <div class="field-foot">
+            <p class="note" id="find-message" aria-live="polite"></p>
+            <button class="btn small primary" id="find-apply" type="button">套用</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="find-threshold">信心門檻 <output id="find-threshold-value" for="find-threshold">20%</output></label>
+          <input type="range" id="find-threshold" min="5" max="90" step="5" value="20">
+        </div>
+        <p class="muted">OWLv2 的輸入是 1008×1008，運算量大：適合圖片，攝影機畫面會更新得比較慢。</p>
+        <ul class="count-list" id="find-list"></ul>
+      </section>
+
+      <section class="panel-section" data-panel="classify" id="panel-classify" role="tabpanel" aria-labelledby="tab-classify" hidden>
+        <h2>影像分類 <small>ImageNet 1000 類 · 英文名稱</small></h2>
+        <div class="field">
+          <label for="classify-model">模型</label>
+          <select class="select" id="classify-model"></select>
+          <p class="spec" id="classify-spec"></p>
+        </div>
+        <p class="muted">判斷整張畫面「最像什麼」，適合主體明確的照片，例如一隻狗、一杯咖啡。</p>
+        <div class="bars" id="classify-list"></div>
+      </section>
+
+      <section class="panel-section" data-panel="describe" id="panel-describe" role="tabpanel" aria-labelledby="tab-describe" hidden>
+        <h2>自訂文字分類 <small>不必收集樣本</small></h2>
+        <div class="field">
+          <label for="describe-model">模型</label>
+          <select class="select" id="describe-model"></select>
+          <p class="spec" id="describe-spec"></p>
+        </div>
+        <div class="field">
+          <label for="describe-labels">候選類別（每行一個，格式：中文=english，英文可省略）</label>
+          <textarea class="input" id="describe-labels" rows="6" spellcheck="false"></textarea>
+          <div class="field-foot">
+            <p class="note" id="describe-message" aria-live="polite"></p>
+            <button class="btn small primary" id="describe-apply" type="button">套用</button>
+          </div>
+        </div>
+        <p class="muted">每個類別各自計算「符合程度」，所以加起來不一定是 100%；畫面裡東西很多時，數值常常都很小（例如 0.5%），請看排名。</p>
+        <div class="bars" id="describe-list"></div>
+      </section>
+
+      <section class="panel-section" data-panel="custom" id="panel-custom" role="tabpanel" aria-labelledby="tab-custom" hidden>
+        <h2>自訂辨識 <small>收集樣本 · 訓練你自己的分類器</small></h2>
+        <div class="field">
+          <label for="custom-model">特徵模型</label>
+          <select class="select" id="custom-model"></select>
+          <p class="spec" id="custom-spec"></p>
+        </div>
+        <p class="hint" id="custom-hint"></p>
+        <form class="inline-form" id="custom-form">
+          <input class="input" id="custom-name" type="text" maxlength="20" placeholder="類別名稱，例如：剪刀" autocomplete="off" aria-label="新類別名稱">
+          <button class="btn primary" type="submit">新增</button>
+        </form>
+        <ul class="class-list" id="custom-classes"></ul>
+        <div class="field">
+          <label for="custom-k">K 值：參考最相似的 <output id="custom-k-value" for="custom-k">5</output> 張樣本投票</label>
+          <input type="range" id="custom-k" min="1" max="15" value="5">
+        </div>
+        <h3>辨識結果</h3>
+        <div class="bars" id="custom-result"></div>
+        <div class="button-row">
+          <button class="btn" id="custom-export" type="button" disabled>匯出模型</button>
+          <label class="btn">匯入模型<input type="file" id="custom-import" class="visually-hidden" accept="application/json,.json"></label>
+        </div>
+      </section>
+    </aside>
+  </div>
+  </main>
+
+  <section class="sheet history" aria-labelledby="history-title">
+    <div class="sheet-head">
+      <h2 id="history-title">辨識紀錄</h2>
+      <div class="button-row">
+        <button class="btn" id="btn-export-history" type="button">匯出 CSV</button>
+        <button class="btn danger" id="btn-clear-history" type="button">清除</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">時間</th><th scope="col">模式</th><th scope="col">來源</th><th scope="col">結果</th></tr>
+        </thead>
+        <tbody id="history-body"></tbody>
+      </table>
+      <p class="empty" id="history-empty">還沒有紀錄。上傳圖片會自動記錄；使用攝影機時請按「擷取並記錄」。</p>
+    </div>
+  </section>
+
+  <section class="sheet sources" id="sources" aria-labelledby="sources-title">
+    <details>
+      <summary class="sheet-head">
+        <h2 id="sources-title">模型與資料來源</h2>
+        <span class="muted">為什麼選這些模型、分數出處、沒有採用哪些</span>
+      </summary>
+      <p class="muted">
+        分數取自論文或官方 GitHub，是原始精度的成績；瀏覽器中執行的是量化版本（fp16 / 8-bit / 4-bit），實際準確率可能略低。
+        選型條件：能在 Chrome / Edge 內執行、權重公開、有 ONNX 版本——影像不必上傳，也不需要 API 金鑰。
+      </p>
+      <div id="sources-body"></div>
+    </details>
+  </section>
+
+  <footer class="footer">
+    <span>所有影像都只在你的瀏覽器中處理，不會上傳到任何伺服器。</span>
+    <span>模型第一次使用時從 Hugging Face 下載，之後存在瀏覽器快取。</span>
+  </footer>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="js/core/labels.js"></script>
+  <script src="js/core/detection.js"></script>
+  <script src="js/core/geometry.js"></script>
+  <script src="js/core/knn.js"></script>
+  <script src="js/core/history.js"></script>
+  <script src="js/core/metrics.js"></script>
+  <script src="js/core/media.js"></script>
+  <script src="js/core/catalog.js"></script>
+  <script src="js/core/detr.js"></script>
+  <script src="js/core/prompts.js"></script>
+  <script src="js/core/pixels.js"></script>
+  <script src="js/core/zeroshot.js"></script>
+
+  <script src="js/app/ui.js"></script>
+  <script src="js/app/models.js"></script>
+  <script src="js/app/model-picker.js"></script>
+  <script src="js/app/source.js"></script>
+  <script src="js/app/stage.js"></script>
+  <script src="js/app/mode-detect.js"></script>
+  <script src="js/app/mode-find.js"></script>
+  <script src="js/app/mode-classify.js"></script>
+  <script src="js/app/mode-describe.js"></script>
+  <script src="js/app/mode-custom.js"></script>
+  <script src="js/app/history-panel.js"></script>
+  <script src="js/app/sources-panel.js"></script>
+  <script src="js/app/main.js"></script>
+</body>
+</html>

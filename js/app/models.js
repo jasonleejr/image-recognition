@@ -1,0 +1,616 @@
+/**
+ * AI 模型管理：全部改用 Transformers.js（ONNX Runtime Web）在瀏覽器內執行。
+ *
+ *  - 從 CDN 下載的三個程式檔（函式庫本體、ONNX Runtime 的 .mjs 與 .wasm）第一次需要時才下載，
+ *    一律用 fetch(…, { integrity }) 檢查 catalog.RUNTIME 記錄的 SHA-384，通過後轉成 blob 網址才執行。
+ *    函式庫自己的背景 Worker 與多執行緒 Worker 都從這些 blob 網址建立，所以不會再向 CDN 抓一份沒驗證過的。
+ *  - 模型檔固定在 catalog 記錄的 commit（revision），Hugging Face 上之後重新匯出也不會在背後換檔。
+ *  - 每個模型各自決定用顯示卡或 CPU（catalog.deviceFor）：顯示卡不支援 shader-f16 時，只有需要
+ *    半精度的模型（目前只有 OWLv2 的 fp16）改用 CPU，其他模型照樣用顯示卡。
+ *  - 整台電腦都沒有 WebGPU 時，CPU 模式在 http(s) 下開啟 ONNX Runtime 的 proxy：模型建立與推論都在背景 Worker 執行，
+ *    就算一張影像要算好幾分鐘，畫面、按鈕與分頁也不會卡住。直接開 index.html（file://）時 Worker 起不來，
+ *    只能在主執行緒執行，確認框與狀態列會照實說明並建議改用 start.bat。
+ *    執行緒數由 ONNX Runtime 決定：頁面有 cross-origin isolation（start.bat 會送出 COOP / COEP 標頭）時最多 4 個，否則只有 1 個。
+ *  - 超過 catalog.CONSENT_LIMIT_MB 的模型，使用者按下「下載」之前不會下載。
+ *  - 載入新模型「之前」先依 catalog.evictionPlan 釋放舊模型：最多留 2 個；CPU（WASM）模式下
+ *    所有模型共用最多 4 GB 的記憶體，大型模型一次只留一個。
+ *    被釋放的模型仍在瀏覽器快取裡，下次切回來只需重新載入，不必重新下載。
+ */
+(function (root) {
+  'use strict';
+
+  const { catalog, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
+
+  const { RUNTIME } = catalog;
+  const CONSENT_REQUIRED = 'CONSENT_REQUIRED';
+  /** SigLIP 2 訓練時文字固定補到 64 個 token（Hugging Face SigLIP2 文件）。 */
+  const SIGLIP_TEXT_TOKENS = 64;
+  /** 測試背景 Worker 能否啟動時最多等多久（毫秒）。 */
+  const WORKER_PROBE_MS = 3000;
+  /** 重新整理會清空自訂類別、樣本與辨識紀錄，所以先提醒匯出；頁面離開前另有 beforeunload 確認。 */
+  const OUT_OF_MEMORY_HINT =
+    '瀏覽器的模型記憶體不夠：先前用過的大型模型把記憶體切得太零碎。最簡單的做法是改用輕量版。' +
+    '若一定要用這個模型：先在「05 自訂辨識」按「匯出模型」、在辨識紀錄按「匯出 CSV」（重新整理會清空它們），' +
+    '再按 F5 重新整理並直接切到這個分頁。模型已在瀏覽器快取裡，不會重新下載。';
+  const WORKER_FAILED_HINT =
+    '背景執行環境沒有啟動成功。請按 F5 重新整理頁面，系統會改在前景執行（計算時畫面會停住），或改用輕量版。';
+  /** 這個分頁曾經啟動背景 Worker 失敗（sessionStorage，只影響這個分頁）。 */
+  const FOREGROUND_KEY = 'vision.cpu-foreground';
+  const GPU_FALLBACK_TOO_SLOW =
+    '顯示卡無法執行這個模型。改用 CPU 的話，這個頁面已經以顯示卡模式啟動，運算只能在主執行緒進行，' +
+    '大型模型會讓畫面停住好幾分鐘，所以沒有自動改用。請改用輕量版。';
+
+  const cache = new Map();
+  const approved = new Set();
+  let resident = [];
+  let libraryPromise = null;
+  let gpuPromise = null;
+  let progressListener = () => {};
+  /** 偵測完成前先假設顯示卡支援 shader-f16（Windows 上的 Chrome / Edge 多半如此），只用於顯示下載量。 */
+  let knownGpu = 'webgpu-f16';
+
+  class ConsentRequiredError extends Error {
+    /** @param {object} spec @param {string} device */
+    constructor(spec, device) {
+      super(`「${spec.name}」需要下載約 ${catalog.formatSize(catalog.downloadMB(spec, device))}`);
+      this.code = CONSENT_REQUIRED;
+      this.spec = spec;
+      this.device = device;
+    }
+  }
+
+  function isConsentError(error) {
+    return Boolean(error && error.code === CONSENT_REQUIRED);
+  }
+
+  function errorDetail(error) {
+    return error instanceof Error && error.message ? `（${error.message}）` : '';
+  }
+
+  /**
+   * 下載 CDN 上的程式檔，瀏覽器依 integrity 檢查 SHA-384；內容不符時 fetch 直接失敗，檔案不會被執行。
+   * @param {{ name: string, url: string, integrity: string, type: string }} asset catalog.RUNTIME 的一項
+   * @returns {Promise<string>} 驗證過的內容的 blob 網址
+   */
+  async function verifiedBlobUrl(asset) {
+    let response;
+    try {
+      response = await fetch(asset.url, { integrity: asset.integrity, credentials: 'omit' });
+    } catch (error) {
+      throw new Error(`${asset.name} 下載失敗，或內容與記錄的 SRI 雜湊不符，已停止載入${errorDetail(error)}`);
+    }
+    if (!response.ok) {
+      throw new Error(`${asset.name} 下載失敗（HTTP ${response.status}）`);
+    }
+    return URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: asset.type }));
+  }
+
+  /**
+   * 載入函式庫，並在建立任何模型「之前」把 ONNX Runtime 的 .mjs / .wasm 換成驗證過的 blob 網址。
+   *  - Transformers.js 看到 blob 網址就不會自己再去 CDN 抓（它的 ensureWasmLoaded 會略過 blob）。
+   *  - 函式庫本體也從 blob 網址 import：ONNX Runtime 的背景 Worker 用的是函式庫自己的網址，
+   *    這樣 Worker 載入的就是同一份驗證過的內容；多執行緒的 Worker 則用 .mjs 的 blob 網址。
+   */
+  function library() {
+    if (!libraryPromise) {
+      libraryPromise = verifiedBlobUrl(RUNTIME.library)
+        .then((url) => import(url))
+        .then(async (hf) => {
+          const wasm = hf.env.backends.onnx.wasm;
+          const version = hf.env.backends.onnx.versions && hf.env.backends.onnx.versions.web;
+          if (version !== RUNTIME.ortVersion) {
+            throw new Error(`ONNX Runtime 版本不符（${version}），請重新整理頁面`);
+          }
+          const [mjs, binary] = await Promise.all([verifiedBlobUrl(RUNTIME.ortFactory), verifiedBlobUrl(RUNTIME.ortWasm)]);
+          wasm.wasmPaths = { mjs, wasm: binary };
+          hf.env.allowLocalModels = false;
+          hf.env.useBrowserCache = true;
+          return hf;
+        })
+        .catch((error) => {
+          libraryPromise = null;
+          throw new Error(`AI 函式庫載入失敗，請確認網路連線後重新整理頁面${errorDetail(error)}`);
+        });
+    }
+    return libraryPromise;
+  }
+
+  /** @returns {Promise<'none'|'webgpu'|'webgpu-f16'>} 顯示卡能力；模型各自用 catalog.deviceFor 決定裝置 */
+  async function probeGpu() {
+    if (!root.navigator || !root.navigator.gpu) {
+      return 'none';
+    }
+    try {
+      const adapter = await root.navigator.gpu.requestAdapter();
+      if (!adapter) {
+        return 'none';
+      }
+      return adapter.features.has('shader-f16') ? 'webgpu-f16' : 'webgpu';
+    } catch (error) {
+      return 'none';
+    }
+  }
+
+  /**
+   * ONNX Runtime 的背景 Worker 是從 blob 網址建立的 module worker。
+   * 實測（headless Edge 158）：直接開 index.html（file://）時這個 Worker 起不來
+   * （「Refused to cross-origin redirects of the top-level worker script」），開了 proxy 反而整個 CPU 模式失敗，
+   * 所以 file:// 一律不開；http(s) 下先試著建立一個最小的 blob module worker，成功才開。
+   * @returns {Promise<boolean>}
+   */
+  function canStartBlobWorker() {
+    const usable =
+      typeof root.Worker === 'function' && typeof root.Blob === 'function' && root.location && root.location.protocol !== 'file:';
+    if (!usable) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      let worker = null;
+      let url = '';
+      const finish = (ok) => {
+        clearTimeout(timer);
+        if (worker) {
+          worker.terminate();
+        }
+        if (url) {
+          URL.revokeObjectURL(url);
+        }
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), WORKER_PROBE_MS);
+      try {
+        url = URL.createObjectURL(new Blob(['postMessage(1);'], { type: 'text/javascript' }));
+        worker = new Worker(url, { type: 'module' });
+        worker.onmessage = () => finish(true);
+        worker.onerror = () => finish(false);
+      } catch (error) {
+        finish(false);
+      }
+    });
+  }
+
+  /**
+   * 必須在建立第一個模型之前決定：ONNX Runtime 初始化後就不能再切換 proxy。
+   * Transformers.js 預設 proxy = false（它的註解也寫了：不開的話 WASM 運算會讓畫面卡住）。
+   */
+  async function configureRuntime(hf, gpu) {
+    // 只有整台電腦都沒有 WebGPU 時才開 proxy（ONNX Runtime 的 proxy 只支援 CPU 執行）
+    if (gpu === 'none' && !prefersForeground() && (await canStartBlobWorker())) {
+      hf.env.backends.onnx.wasm.proxy = true;
+    }
+  }
+
+  /** @returns {Promise<'none'|'webgpu'|'webgpu-f16'>} */
+  function initBackend() {
+    if (!gpuPromise) {
+      gpuPromise = library()
+        .then(async (hf) => {
+          const gpu = await probeGpu();
+          await configureRuntime(hf, gpu);
+          return gpu;
+        })
+        .then((gpu) => {
+          knownGpu = gpu;
+          return gpu;
+        })
+        .catch((error) => {
+          gpuPromise = null;
+          throw error;
+        });
+    }
+    return gpuPromise;
+  }
+
+  /** @param {object} spec @returns {'webgpu'|'wasm'} 這個模型在這台電腦上會用的裝置（偵測完成前是預估） */
+  function knownDevice(spec) {
+    return catalog.deviceFor(spec, knownGpu);
+  }
+
+  /** @param {(info: { key: string, name: string, percent: number }) => void} listener */
+  function onProgress(listener) {
+    progressListener = typeof listener === 'function' ? listener : () => {};
+  }
+
+  /** 一般模型回報整體進度（progress_total）；直接執行的單一 ONNX 檔只有逐檔進度（progress）。 */
+  function progressCallback(spec) {
+    const status = spec.raw ? 'progress' : 'progress_total';
+    return (info) => {
+      if (info && info.status === status && Number.isFinite(info.progress)) {
+        progressListener({ key: spec.key, name: spec.name, percent: info.progress });
+      }
+    };
+  }
+
+  function approve(key) {
+    approved.add(catalog.findModel(key).key);
+  }
+
+  /**
+   * 沒有 Transformers.js 設定檔的模型（目前是 EVA-02-L）：直接載入 ONNX 檔，前後處理自己做。
+   * 版本固定在 spec.revision；類別名稱取自 spec.raw.labelsFrom 的 config.json（同樣固定 commit）。
+   */
+  async function createRaw(hf, spec, options) {
+    const { raw } = spec;
+    const [config, model] = await Promise.all([
+      hf.AutoConfig.from_pretrained(raw.labelsFrom, { revision: raw.labelsRevision }),
+      hf.PreTrainedModel.from_pretrained(spec.repo, {
+        ...options,
+        subfolder: '',
+        model_file_name: raw.file,
+        config: { model_type: 'custom' },
+      }),
+    ]);
+    if (!config.id2label) {
+      throw new Error('找不到 ImageNet 類別名稱');
+    }
+    return { model, raw, id2label: config.id2label, dispose: () => model.dispose() };
+  }
+
+  /**
+   * 依模型類型建立可執行物件；processor 與 model 分開載入的，自己做前後處理。
+   * 每個檔案（模型、processor、tokenizer）都固定在 spec.revision 這個 commit。
+   */
+  async function create(hf, spec, device) {
+    const pinned = { revision: spec.revision };
+    const options = { ...pinned, dtype: catalog.dtypeFor(spec, device), device, progress_callback: progressCallback(spec) };
+    if (spec.raw) {
+      return createRaw(hf, spec, options);
+    }
+    const task = catalog.findCapability(spec.capability).task;
+    if (task === 'detr') {
+      const [processor, model] = await Promise.all([
+        hf.AutoProcessor.from_pretrained(spec.repo, pinned),
+        hf.AutoModelForObjectDetection.from_pretrained(spec.repo, options),
+      ]);
+      return { processor, model, dispose: () => model.dispose() };
+    }
+    if (task === 'embedding') {
+      const [processor, model] = await Promise.all([
+        hf.AutoProcessor.from_pretrained(spec.repo, pinned),
+        hf.AutoModel.from_pretrained(spec.repo, options),
+      ]);
+      return { processor, model, dispose: () => model.dispose() };
+    }
+    if (task === 'zero-shot') {
+      // 影像與文字兩個模型分開載入（合併版的權重是單一個超過 2 GB 的檔案，瀏覽器處理不了），
+      // 而且依序建立：兩個同時建立時，瀏覽器實測記憶體不足（std::bad_alloc）
+      const [tokenizer, processor] = await Promise.all([
+        hf.AutoTokenizer.from_pretrained(spec.repo, pinned),
+        hf.AutoProcessor.from_pretrained(spec.repo, pinned),
+      ]);
+      const textModel = await hf.SiglipTextModel.from_pretrained(spec.repo, { ...options, dtype: catalog.textDtypeFor(spec, device) });
+      let visionModel;
+      try {
+        visionModel = await hf.SiglipVisionModel.from_pretrained(spec.repo, options);
+      } catch (error) {
+        await textModel.dispose();
+        throw error;
+      }
+      const dispose = () => Promise.all([textModel.dispose(), visionModel.dispose()]);
+      return { tokenizer, processor, textModel, visionModel, dispose };
+    }
+    const pipelineTask = {
+      'open-vocab': 'zero-shot-object-detection',
+      'image-classification': 'image-classification',
+    }[task];
+    const runner = await hf.pipeline(pipelineTask, spec.repo, options);
+    return { runner, dispose: () => runner.dispose() };
+  }
+
+  /** 記憶體不足時換成看得懂、知道下一步怎麼做的訊息；其他錯誤加上前綴。 */
+  function loadFailure(prefix, error) {
+    return new Error(pixels.isOutOfMemory(error) ? OUT_OF_MEMORY_HINT : `${prefix}${errorDetail(error)}`);
+  }
+
+  function rememberForeground() {
+    try {
+      root.sessionStorage.setItem(FOREGROUND_KEY, '1');
+    } catch (error) {
+      // 無法儲存（例如隱私模式）時，重新整理後會再試一次背景執行，失敗會再看到同一個提示
+    }
+  }
+
+  function prefersForeground() {
+    try {
+      return root.sessionStorage.getItem(FOREGROUND_KEY) === '1';
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /**
+   * CPU 模式的錯誤。背景 Worker 起不來時 ONNX Runtime 在這個頁面就不能再初始化，
+   * 所以記下「這個分頁改用前景執行」，請使用者重新整理（第一個模型在開頁時就載入，這時還沒有資料會遺失）。
+   */
+  function cpuFailure(hf, error) {
+    if (hf.env.backends.onnx.wasm.proxy && pixels.isWorkerStartFailure(error)) {
+      rememberForeground();
+      return new Error(`${WORKER_FAILED_HINT}${errorDetail(error)}`);
+    }
+    return loadFailure('模型下載或初始化失敗，請確認網路連線後再試一次', error);
+  }
+
+  /**
+   * 先試 WebGPU；若這台電腦的顯示卡不支援某些運算，改用 CPU 再試一次。
+   * 這時 ONNX Runtime 已在主執行緒初始化、無法再開 proxy，所以只有小模型會自動改用 CPU；
+   * 大型模型（catalog.isSlowOnCpu）在主執行緒會讓畫面停住數分鐘，改為請使用者換輕量版。
+   */
+  async function createWithFallback(spec, device) {
+    const hf = await library();
+    try {
+      return { ...(await create(hf, spec, device)), device };
+    } catch (gpuError) {
+      if (device !== 'webgpu') {
+        throw cpuFailure(hf, gpuError);
+      }
+      if (catalog.isSlowOnCpu(spec, 'wasm')) {
+        throw new Error(`${GPU_FALLBACK_TOO_SLOW}${errorDetail(gpuError)}`);
+      }
+      try {
+        return { ...(await create(hf, spec, 'wasm')), device: 'wasm' };
+      } catch (cpuError) {
+        throw loadFailure('模型初始化失敗', cpuError);
+      }
+    }
+  }
+
+  /** 標記為最近使用（放到最前面）。 */
+  function touch(key) {
+    resident = [key, ...resident.filter((k) => k !== key)];
+  }
+
+  /** 載入 key 之前，先釋放放不下的模型，並等釋放完成，記憶體才騰得出來。 */
+  async function evictFor(key, gpu) {
+    const deviceOfKey = (k) => catalog.deviceFor(catalog.findModel(k), gpu);
+    const { keep, evict } = catalog.evictionPlan(resident, key, deviceOfKey);
+    resident = keep.filter((k) => k !== key);
+    await Promise.all(
+      evict.map(async (oldKey) => {
+        const entry = cache.get(oldKey);
+        cache.delete(oldKey);
+        if (!entry) {
+          return;
+        }
+        try {
+          await (await entry).dispose();
+        } catch (error) {
+          // 載入失敗或已釋放的模型沒有東西要清，忽略即可
+        }
+      }),
+    );
+  }
+
+  /**
+   * 取得已載入的模型；需要使用者同意但尚未同意時丟出 ConsentRequiredError。
+   * @param {string} key catalog 裡的模型代號
+   */
+  async function load(key) {
+    const spec = catalog.findModel(key);
+    const gpu = await initBackend();
+    const device = catalog.deviceFor(spec, gpu);
+    if (!cache.has(key)) {
+      if (catalog.needsConsent(spec, device) && !approved.has(key)) {
+        throw new ConsentRequiredError(spec, device);
+      }
+      // 先放進 cache（同一個模型不會被重複建立），再「先釋放、後建立」
+      const promise = evictFor(key, gpu)
+        .then(() => createWithFallback(spec, device))
+        .catch((error) => {
+          cache.delete(key);
+          resident = resident.filter((k) => k !== key);
+          throw error;
+        });
+      cache.set(key, promise);
+    }
+    touch(key);
+    return cache.get(key);
+  }
+
+  function sourceSize(source) {
+    const width = source.videoWidth || source.naturalWidth || source.width;
+    const height = source.videoHeight || source.naturalHeight || source.height;
+    if (!width || !height) {
+      throw new Error('影像尚未準備好');
+    }
+    return { width, height };
+  }
+
+  let scratchCanvas = null;
+  /** OWLv2 訓練時把影像補成正方形（右、下補 0.5 灰），而不是拉伸；這裡照做。 */
+  const OWL_PAD_COLOR = 'rgb(128, 128, 128)';
+
+  /**
+   * 影片或圖片先畫到一張原始尺寸、未鏡像的畫布，再交給模型。
+   * @param {CanvasImageSource} source
+   * @param {{ padSquare?: boolean }} [options]
+   */
+  async function toRawImage(source, { padSquare = false } = {}) {
+    const hf = await library();
+    const { width, height } = sourceSize(source);
+    const side = Math.max(width, height);
+    if (!scratchCanvas) {
+      scratchCanvas = document.createElement('canvas');
+    }
+    scratchCanvas.width = padSquare ? side : width;
+    scratchCanvas.height = padSquare ? side : height;
+    const context = scratchCanvas.getContext('2d', { willReadFrequently: true });
+    if (padSquare) {
+      context.fillStyle = OWL_PAD_COLOR;
+      context.fillRect(0, 0, side, side);
+    }
+    context.drawImage(source, 0, 0, width, height);
+    return hf.RawImage.fromCanvas(scratchCanvas);
+  }
+
+  /** 把 [x, y, w, h] 裁在原圖範圍內（補邊區域的框要切掉）。 */
+  function clipBox([x, y, w, h], { width, height }) {
+    const x1 = Math.min(Math.max(x, 0), width);
+    const y1 = Math.min(Math.max(y, 0), height);
+    const x2 = Math.min(Math.max(x + w, 0), width);
+    const y2 = Math.min(Math.max(y + h, 0), height);
+    return [x1, y1, x2 - x1, y2 - y1];
+  }
+
+  /**
+   * @returns {Promise<{ class: string, score: number, bbox: number[] }[]>} 與舊版 COCO-SSD 相同的格式
+   */
+  async function detect(key, source, { maxBoxes, minScore }) {
+    const { processor, model } = await load(key);
+    const image = await toRawImage(source);
+    const output = await model(await processor(image));
+    const [, numQueries, numClasses] = output.logits.dims;
+    return detr
+      .decode({
+        logits: output.logits.data,
+        boxes: output.pred_boxes.data,
+        numQueries,
+        numClasses,
+        width: image.width,
+        height: image.height,
+        maxResults: maxBoxes,
+        minScore,
+      })
+      .map((d) => ({ class: labels.canonicalLabel(model.config.id2label[d.classIndex]), score: d.score, bbox: d.bbox }));
+  }
+
+  /** @param {import('../core/prompts').LabelPrompt[]} targets 只會使用有英文的類別 */
+  async function findObjects(key, source, targets, minScore) {
+    const { runner } = await load(key);
+    const size = sourceSize(source);
+    const image = await toRawImage(source, { padSquare: true });
+    const byQuery = new Map(targets.map((t) => [t.query, t.display]));
+    const found = await runner(image, Array.from(byQuery.keys()), { threshold: minScore });
+    return found
+      .map((d) => ({ class: byQuery.get(d.label) || d.label, score: d.score, bbox: clipBox(detr.cornersToBbox(d.box), size) }))
+      .filter((d) => d.bbox[2] > 0 && d.bbox[3] > 0);
+  }
+
+  let squashCanvas = null;
+
+  /**
+   * 把整張影像「拉伸」成 size×size（timm 對 EVA-02 的設定：crop_mode = squash，不裁切），
+   * 用瀏覽器的高品質縮放（接近 bicubic）。
+   * @returns {ImageData}
+   */
+  function squashedPixels(source, size) {
+    const { width, height } = sourceSize(source);
+    if (!squashCanvas) {
+      squashCanvas = document.createElement('canvas');
+    }
+    squashCanvas.width = size;
+    squashCanvas.height = size;
+    const context = squashCanvas.getContext('2d', { willReadFrequently: true });
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source, 0, 0, width, height, 0, 0, size, size);
+    return context.getImageData(0, 0, size, size);
+  }
+
+  async function classifyRaw({ model, raw, id2label }, source, topK) {
+    const hf = await library();
+    const { data } = squashedPixels(source, raw.size);
+    const input = new hf.Tensor('float32', pixels.rgbaToPlanar(data, raw.size, raw.size), [1, 3, raw.size, raw.size]);
+    const output = await model({ [raw.input]: input });
+    const logits = output[raw.output];
+    if (!logits) {
+      throw new Error('模型輸出格式不符');
+    }
+    return pixels
+      .softmaxTopK(logits.data, topK)
+      .map(({ index, probability }) => ({ className: id2label[index] || `#${index}`, probability }));
+  }
+
+  async function classify(key, source, topK) {
+    const loaded = await load(key);
+    if (loaded.raw) {
+      return classifyRaw(loaded, source, topK);
+    }
+    const output = await loaded.runner(await toRawImage(source), { top_k: topK });
+    return output.map((p) => ({ className: p.label, probability: p.score }));
+  }
+
+  /** 最近一組候選類別的文字特徵；類別沒變時每張影像只需要跑影像模型。 */
+  let textMemo = { owner: null, key: '', rows: null };
+
+  /**
+   * 不用 zero-shot pipeline：它會把文字補到 tokenizer 的 model_max_length，而 SigLIP 2 的設定檔寫的是 1e30，
+   * 結果是「Invalid array length」。這裡照 SigLIP 2 官方說明，固定補到 64 個 token（訓練時的長度）。
+   */
+  async function textRows(loaded, sentences) {
+    const memoKey = sentences.join('\n');
+    if (textMemo.owner === loaded && textMemo.key === memoKey) {
+      return textMemo.rows;
+    }
+    const inputs = loaded.tokenizer(sentences, { padding: 'max_length', max_length: SIGLIP_TEXT_TOKENS, truncation: true });
+    const { pooler_output } = await loaded.textModel(inputs);
+    const rows = zeroshot.rowsOf(pooler_output.data, pooler_output.dims);
+    textMemo = { owner: loaded, key: memoKey, rows };
+    return rows;
+  }
+
+  /**
+   * 每個類別用 sigmoid 各自打分（SigLIP 的定義，常數在 catalog），所以加起來不一定是 100%。
+   * @param {string} key @param {CanvasImageSource} source @param {import('../core/prompts').LabelPrompt[]} targets
+   */
+  async function describe(key, source, targets) {
+    const loaded = await load(key);
+    const rows = await textRows(
+      loaded,
+      targets.map((t) => prompts.hypothesis(t)),
+    );
+    const { pixel_values } = await loaded.processor(await toRawImage(source));
+    const { pooler_output } = await loaded.visionModel({ pixel_values });
+    const scores = zeroshot.scores(pooler_output.data, rows, catalog.findModel(key).siglip);
+    return targets
+      .map((t, i) => ({ name: t.display, probability: scores[i] }))
+      .sort((a, b) => b.probability - a.probability);
+  }
+
+  /** @returns {Promise<Float32Array>} 影像的特徵向量（DINOv3 的 CLS / pooler 輸出） */
+  async function embed(key, source) {
+    const { processor, model } = await load(key);
+    const output = await model(await processor(await toRawImage(source)));
+    return detr.firstVector(output.pooler_output || output.last_hidden_state);
+  }
+
+  /** @returns {Promise<'webgpu'|'wasm'|null>} 模型實際使用的裝置；尚未載入回傳 null */
+  async function deviceOf(key) {
+    const entry = cache.get(key);
+    return entry ? (await entry).device : null;
+  }
+
+  /**
+   * CPU 執行環境的實際狀態，給狀態列與確認框顯示。threads 在第一個模型建立後才由 ONNX Runtime 決定。
+   * 需在 initBackend() 完成後呼叫，background 才是最後的設定。
+   * gpu 用來說明「為什麼這個模型用 CPU」：整台沒有 WebGPU，或顯示卡不支援 shader-f16。
+   * @returns {Promise<{ background: boolean, threads: number|null, fromFile: boolean, gpu: string }>}
+   */
+  async function cpuRuntime() {
+    const hf = await library();
+    const wasm = hf.env.backends.onnx.wasm;
+    return {
+      background: Boolean(wasm.proxy),
+      threads: Number.isFinite(wasm.numThreads) ? wasm.numThreads : null,
+      fromFile: Boolean(root.location && root.location.protocol === 'file:'),
+      gpu: knownGpu,
+    };
+  }
+
+  root.VisionApp = Object.assign({}, root.VisionApp, {
+    models: Object.freeze({
+      initBackend,
+      knownDevice,
+      onProgress,
+      approve,
+      load,
+      isConsentError,
+      deviceOf,
+      cpuRuntime,
+      detect,
+      findObjects,
+      classify,
+      describe,
+      embed,
+    }),
+  });
+})(self);

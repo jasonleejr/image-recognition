@@ -1,0 +1,14 @@
+# 儲存庫內一律用 LF 換行，在 Windows、macOS、Linux 取出來都一樣
+* text=auto eol=lf
+
+# Windows 批次檔要用 CRLF，雙擊才不會出錯
+*.bat text eol=crlf
+
+# 二進位檔不做換行轉換
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.onnx binary

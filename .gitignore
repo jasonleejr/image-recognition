@@ -1,0 +1,34 @@
+# 開發與比賽紀錄（不屬於開源內容）
+.arena/
+.claude/
+
+# 機密與本機設定（不要公開）
+.env
+.env.*
+*.pem
+*.key
+*.local.*
+CLAUDE.md
+.agents/
+.vscode/
+.idea/
+
+# Node.js
+node_modules/
+coverage/
+
+# 執行時下載的模型與暫存檔（模型不包含在專案裡）
+*.onnx
+*.log
+*.bak
+*.zip
+tmp/
+
+# Python
+__pycache__/
+*.pyc
+
+# 系統檔
+Thumbs.db
+desktop.ini
+.DS_Store

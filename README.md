@@ -1,0 +1,277 @@
+# 影像辨識系統 v2.0
+
+在瀏覽器裡執行的影像辨識系統，電腦、手機、平板都能開。影像只在你的裝置上處理，不會上傳到任何伺服器，也不需要 API 金鑰。
+v2.0 把所有模型換成「目前能在瀏覽器執行、而且實際執行的檔案經過實測」的最強公開模型，並新增兩種辨識方式（共 5 種）。
+
+## 功能一覽
+
+| # | 分頁 | 做什麼 | 預設模型（最強） | 公開評測分數 | 輕量替代 |
+|---|------|--------|------------------|--------------|----------|
+| 01 | 物件偵測 | 框出 COCO 80 類物件，中文名稱 | D-FINE-X（Objects365→COCO） | COCO AP 59.3 | D-FINE-M，AP 55.1 |
+| 02 | 用文字找物件 | 輸入「杯子=cup」，把它框出來，不限類別 | OWLv2 L/14（ST+FT） | LVIS 稀有類別 APr 44.0 | OWLv2 B/16，APr 40.5 |
+| 03 | 影像分類 | ImageNet 1000 類（英文名稱） | EVA-02-L/14（448） | ImageNet Top-1 90.0% | ConvNeXt V2-L，88.2% |
+| 04 | 自訂文字分類 | 自己寫候選類別，不必收集樣本 | SigLIP 2 g/16（384；影像 4-bit） | ImageNet 零樣本 85.0% | SigLIP 2 B/16，78.2% |
+| 05 | 自訂辨識 | 收集樣本、訓練自己的分類器 | DINOv3 ViT-B/16（原始精度）特徵 + KNN | Oxford-Hard 檢索 58.5；本系統 KNN 實測 75/100 | 同一模型的 4-bit 版，實測 77/100 |
+
+每個分頁上方的「模型」選單會顯示：評測分數、下載量與實際使用的檔案精度、授權。頁面最下方的「模型與資料來源」
+列出所有分數的出處、發表時間，以及評估過但沒有採用的模型與原因。
+
+## 如何啟動
+
+**建議：雙擊 `start.bat`**，瀏覽器會開啟 <http://localhost:8000>（需要已安裝 Python）。
+`start.bat` 執行的是專案裡的 `serve.py`：和 `python -m http.server` 一樣只提供這個資料夾、只綁 127.0.0.1，
+另外送出 `Cross-Origin-Opener-Policy` 與 `Cross-Origin-Embedder-Policy` 兩個標頭。
+沒有顯示卡加速時，這兩個標頭讓 CPU 模式能用多個執行緒（最多 4 個），而且運算在背景執行、畫面不會卡住。
+
+也可以直接雙擊 `index.html`。這時 CPU 模式只有 1 個執行緒，而且只能在前景執行（瀏覽器不允許 `file://` 頁面建立需要的背景 Worker），
+有顯示卡加速的電腦不受影響。
+
+**瀏覽器**：Chrome 或 Edge（建議最新版）。有 WebGPU 時用顯示卡執行，沒有時自動改用 CPU。
+顯示卡不支援半精度運算（shader-f16）時，只有需要它的模型（OWLv2，以及 SigLIP 2 的文字模型）改用 CPU，其他模型照樣用顯示卡。
+畫面上方的狀態列會寫出實際的執行方式，例如「GPU（WebGPU）」或「CPU · 背景執行 · 4 執行緒」。
+
+### 手機、平板與記憶體較少的電腦
+
+手機與平板的瀏覽器分頁能用的記憶體比電腦少很多，最強版（最大 2.2 GB）很可能讓分頁當掉。
+所以系統偵測到以下任一情況時，**每個分頁預設改用輕量版**，下載確認框也會說明原因；需要時仍可在「模型」選單改用最強版：
+
+- 瀏覽器回報這是行動裝置（Chrome / Edge 的 `navigator.userAgentData.mobile`），或 User-Agent 是 Android、iPhone、iPad；
+- iPad（iPadOS 的 Safari 會偽裝成 Mac，用觸控點數分辨）；
+- Android Chrome 開了「電腦版網站」（會偽裝成 Linux 電腦，用觸控點數分辨；觸控 Chromebook 不算）；
+- 瀏覽器回報的記憶體在 4 GB 以下（`navigator.deviceMemory`：只有 Chrome / Edge 提供、只在 `https://` 或 `localhost` 提供，
+  而且會四捨五入、最多回報 8 GB。用區域網路的 `http://` 網址開啟時，只能靠前面幾項判斷）。
+
+判斷邏輯在 `js/core/catalog.js` 的 `isConstrainedDevice`，有單元測試。版面在手機（375 px）、平板（768 px）、桌機寬度都不會出現橫向捲動。
+
+已驗證：在 Chromium 的手機模擬（Android、375×812）與平板模擬（768×1024）裡，版面正常，物件偵測輕量版可以正確辨識。
+尚未驗證：**實體手機與平板**（記憶體上限、速度、相機）。另外，相機與顯示卡加速只能在 `https://` 或 `localhost` 的網址使用，
+用區域網路的 `http://192.168.x.x` 從手機開啟時，只能上傳照片、只能用 CPU。
+
+## 第一次使用：模型下載量
+
+| 模型 | 有 WebGPU | 只有 CPU |
+|------|-----------|----------|
+| D-FINE-X / D-FINE-M | 251 MB / 79 MB（fp32） | 65 MB / 21 MB（8-bit） |
+| OWLv2 L/14 / B/16 | 870 MB / 307 MB（fp16） | 453 MB / 163 MB（8-bit） |
+| EVA-02-L/14 / ConvNeXt V2-L | 1.2 GB（fp32）/ 156 MB（4-bit） | 同左 |
+| SigLIP 2 g/16 / B/16 | 2.2 GB / 628 MB（影像 4-bit、文字 fp16） | 2.2 GB / 906 MB（影像、文字都是 4-bit） |
+| DINOv3 ViT-B / ViT-B 4-bit | 343 MB（fp32）/ 56 MB（4-bit） | 同左 |
+
+超過 100 MB 的模型，系統會先顯示確認框，你按「下載並使用」才開始下載，也可以一鍵改用輕量版。
+下載後存在瀏覽器快取，下次開啟不必重新下載。
+
+### 為什麼用這些精度（精度實測）
+
+論文分數是原始精度（fp32）的成績；瀏覽器實際執行的檔案如果經過量化，準確率可能掉很多，所以每一種都實測過。
+量測資料：本機的 238 張 COCO val2017 照片與官方標註（2026-11-27，Node.js 26 + Transformers.js 4.3.2；
+DINOv3 用瀏覽器 CPU 模式同一套 ONNX Runtime Web（WASM）執行，其餘用 ONNX Runtime 的 CPU 版）。
+
+| 能力 | 測什麼 | 結果 | 決定 |
+|------|--------|------|------|
+| 04 自訂文字分類 | 100 個物件裁切（10 類 × 10 個），候選是 COCO 全部 80 類英文名稱，看第 1 名對不對 | SigLIP 2 B/16：fp32 **61/100**、4-bit **61/100**、8-bit **36/100**（文字 8-bit＋影像 4-bit 58/100）；g/16 4-bit：Top-1 **73/100**（Top-5 94/100），明顯高於 B/16 | 影像一律 4-bit（只量化權重、運算仍是 fp32）；文字在 CPU 用 4-bit、在顯示卡用 fp16（4-bit 文字模型在 WebGPU 上建立失敗）。不再用 8-bit 與 q4f16 |
+| 05 自訂辨識 | 同樣 100 個裁切，用本系統的 KNN（K=5）逐一留一個當測試 | ViT-B fp32 **75/100**、ViT-B 4-bit 77/100、ViT-L fp32 65/100；ViT-H+ 4-bit 沒有量完（WASM 上每個裁切超過 1 分鐘） | 預設改為 ViT-B 原始精度（論文檢索分數較高的 L、H+ 在這個用法上反而較差；ViT-B 與 ViT-L 的差距配對檢定 p = 0.03，ViT-B fp32 與 4-bit 的差距 p = 0.75，視為相同） |
+| 01 物件偵測 | 前 40 張照片，信心 ≥ 0.5，同類別且 IoU ≥ 0.5 算找到 | D-FINE-X fp32 找到 200/227 個標註物件；8-bit 也是 200/227 | CPU 繼續用 8-bit（65 MB） |
+
+在顯示卡上出過錯的格式不用：D-FINE 的 fp16 / q4f16 在 WebGPU 上一個物件都偵測不到、ConvNeXt V2 的 fp16 輸出 NaN（headless Edge、Intel 內建顯示卡實測）。
+也有 SigLIP 2 g/16 的 q4f16 把兩隻貓的照片排成「汽車」第一的報告（我沒有重現），所以它的影像模型用 q4。
+另外兩個瀏覽器限制也是實測出來的：單一個超過 2 GB 的檔案無法載入（SigLIP 2 g/16 合併版 2.19 GB），
+SigLIP 2 的 4-bit 文字模型在 WebGPU 上建立失敗（operation does not support unaligned accesses），所以影像、文字兩個模型分開載入，文字模型在顯示卡上用 fp16。
+
+### 沒有顯示卡加速（WebGPU）時
+
+系統會改用 CPU（WebAssembly）。實測數字（同一張 640×480 照片，Edge 158，8 個邏輯核心的電腦，直接開 `index.html`，1 個執行緒）：
+
+| 模型 | 每張影像 |
+|------|----------|
+| D-FINE-X（物件偵測，預設） | 約 15 秒 |
+| D-FINE-M（物件偵測，輕量） | 約 5 秒 |
+| EVA-02-L、SigLIP 2 g/16（大型模型） | 在 Node 用 4 個執行緒約 3 分鐘；1 個執行緒會更久 |
+
+- **用 `start.bat` 開啟**：運算在背景執行，畫面、按鈕、分頁都能照常操作；執行緒最多 4 個。
+- **直接開 `index.html`**：運算在前景執行，**計算時整個頁面會停住**（上表就是停住的時間），大型模型可能停住好幾分鐘，
+  瀏覽器會跳出「網頁沒有回應」。大型模型的確認框會先講清楚，並提供「改用輕量版」。
+- **記憶體**：所有模型共用最多 4 GB 的 WebAssembly 記憶體。系統一次只留一個大型模型；
+  但實測發現，用過 EVA-02-L 之後再開 1.9 GB 以上的模型，即使已釋放前者，仍可能因記憶體太零碎而載入失敗。
+  這時畫面會提示兩個做法：改用輕量版；或先匯出自訂模型與辨識紀錄，再按 F5 重新整理並直接切到要用的分頁。
+
+### 資料不會自動保存
+
+自訂辨識的類別與樣本、辨識紀錄都只存在這個分頁的記憶體裡，**重新整理或關閉頁面就會清空**。
+需要保留時，請先按「匯出模型」與「匯出 CSV」。還有資料時，重新整理或關閉前瀏覽器會先問「確定要離開嗎？」。
+
+## 使用方式
+
+### 01 物件偵測
+開啟攝影機或上傳圖片。可調整信心門檻與最多偵測數量。
+
+### 02 用文字找物件
+在文字框每行寫一個「中文=english」，例如 `杯子=cup`，按「套用」。這個模型只懂英文，
+沒有附英文的行會被略過。運算量大，適合圖片；攝影機畫面會更新得比較慢。
+
+### 03 影像分類
+判斷整張畫面最像 ImageNet 1000 類中的哪一類，列出前 5 名。
+
+### 04 自訂文字分類
+每行一個候選類別，英文可省略（例：`珍珠奶茶=bubble tea` 或 `珍珠奶茶`）。
+模型對每個類別各自打分，所以分數加起來不一定是 100%；畫面裡東西很多時數值常常都很小，請看排名。附上英文通常更準：
+論文的分數是用英文類別量的，中文沒有官方分數。
+
+### 05 自訂辨識
+1. 輸入類別名稱後按「新增」，至少建立兩個類別。
+2. 開啟攝影機並**按住**「按住收集」，或用「加入圖片」選取多張照片。每類建議 20 張以上。
+3. 收集完成後，畫面會即時顯示辨識結果。
+4. 「匯出模型」會記錄使用的特徵模型；匯入時系統會自動切換到同一個特徵模型。
+
+v1.0（MobileNet）匯出的模型檔無法沿用，因為特徵向量完全不同，需要重新收集樣本。
+
+## 為什麼選這些模型
+
+選型規則（每一項能力都一樣）：
+
+1. 只考慮能在 Chrome / Edge 內執行、權重公開、有 ONNX 版本的模型。
+2. 在其中選該能力最常用公開評測上分數最高的，作為預設。
+3. 論文分數只代表原始精度。瀏覽器實際執行的檔案如果經過量化，要實測沒有明顯變差；變差的話，改用實測較好的那一個。
+4. 另外提供較小的版本，給沒有獨立顯示卡的電腦。
+
+分數更高、但沒有採用的模型（查詢日期 2026-11-27。這是我查到的、包含各能力目前公開權重最高分的模型，不是全世界所有模型的清單）：
+
+| 能力 | 沒有採用 | 公開分數 | 原因 |
+|------|----------|----------|------|
+| 物件偵測 | Co-DINO ViT-L（Objects365 預訓練） | COCO val AP 65.9／test-dev 66.0 | 目前公開權重中最高（MIT），但只有 PyTorch／MMDetection 版，需要 mmcv 的 CUDA 自訂運算子；Hugging Face 上沒有 ONNX 版，瀏覽器無法執行。見下方「想要更強的物件偵測」 |
+| 物件偵測 | Co-DINO Swin-L（多種設定） | COCO val AP 60.0–64.1 | 同上 |
+| 物件偵測 | RF-DETR-2XL | COCO AP 60.1 | 要先註冊 Roboflow 並接受 PML 1.0；瀏覽器能用的只有授權標示錯誤的第三方轉檔 |
+| 物件偵測 | RF-DETR-L / M | 56.5 / 54.7 | 低於 D-FINE-X / D-FINE-M |
+| 物件偵測 | COCO-SSD（v1.0） | mAP 22 | 2018 年的模型 |
+| 找物件 | OWLv2 L/14 ensemble | LVIS APr 42.6 | 官方 checkpoint 表中低於 ST+FT 的 44.0 |
+| 找物件 | Grounding DINO-T | LVIS minival AP rare 18.1 | 遠低於 OWLv2 的 44.0（評測切分不同，只看量級）；更新的 Grounding DINO 1.5／DINO-X 只有雲端 API |
+| 影像分類 | CoCa（微調） | ImageNet 91.0% | Google 沒有釋出權重 |
+| 影像分類 | ViT-G/14 model soups | ImageNet 90.94% | 以 Google 內部 JFT 資料預訓練，權重沒有公開 |
+| 影像分類 | CoAtNet-7 | ImageNet 90.88% | 以 JFT-3B 預訓練，權重沒有公開 |
+| 影像分類 | InternImage-G | ImageNet 90.1% | 權重公開；但 30 億參數（fp32 約 12 GB，超過瀏覽器 4 GB 記憶體），核心運算 DCNv3 是自訂 CUDA 運算子，ONNX Runtime Web 沒有實作 |
+| 影像分類 | BEiT-L/16 512、ConvNeXt V2-H | 88.6% / 88.9% | 低於 EVA-02-L |
+| 影像分類 | MobileNet v2（v1.0） | 約 72% | 手機用的小模型 |
+| 文字分類 | PE-Core G/14-448（Meta） | 零樣本 85.4% | 比 SigLIP 2 g/16 高 0.4；但沒有 ONNX 版，約 23.5 億參數，Transformers.js 4.3.2 也不支援 |
+| 文字分類 | PE-Core L/14-336、CLIP L/14 | 83.5% / 75.5% | 低於 SigLIP 2 g/16 |
+| 自訂辨識 | DINOv3 ViT-7B/16 | Oxford-Hard 72.8 | 同一張表中最高；但 67 億參數，唯一的 ONNX 檔是第三方的 13.4 GB，瀏覽器載入不了 |
+| 自訂辨識 | DINOv3 ViT-H+/16 | Oxford-Hard 64.5 | fp32 檔 3.4 GB，瀏覽器跑不動；4-bit 版的實測沒有跑完。比它小、沒有量化的 ViT-L 已經輸給 ViT-B（65 對 75），H+ 每張影像的運算量又約是 ViT-B 的 10 倍 |
+| 自訂辨識 | DINOv3 ViT-L/16 | Oxford-Hard 63.1 | 原始精度檔（1.2 GB）瀏覽器跑得動，但實測 65/100，低於 ViT-B 的 75/100（配對檢定 p = 0.03），下載量又是 3.5 倍 |
+| 自訂辨識 | DINOv2 ViT-L、SigLIP 2 L | Oxford-Hard 55.7 / 21.4 | 低於 DINOv3 ViT-B（58.5） |
+| 全部 | Google Cloud Vision / Gemini API | 未公布標準評測 | 影像須上傳雲端、需金鑰與帳單，無法用同一把尺證明比較強 |
+
+「最強」的意思是：**在能在瀏覽器裡執行、權重公開的模型中**，該能力最常用的公開評測分數最高，而且實際執行的檔案實測沒有明顯變差。
+
+### 想要更強的物件偵測（不在瀏覽器裡）
+
+如果你有 NVIDIA 顯示卡、願意自己架 Python 環境，目前公開權重中 COCO 分數最高的是
+**Co-DINO ViT-L**（val AP 65.9、test-dev 66.0，比本系統的 D-FINE-X 高 6.6），MIT 授權，權重放在 Hugging Face，不必註冊：
+
+- 原始碼與分數表：<https://github.com/Sense-X/Co-DETR>（依 README 安裝 MMDetection 環境）
+- 權重：<https://huggingface.co/zongzhuofan>
+
+我沒有實際安裝或執行它。RF-DETR-2XL（AP 60.1）比 Co-DINO 低，而且要先註冊 Roboflow、接受 PML 1.0 條款
+（<https://github.com/roboflow/rf-detr_plus/blob/main/LICENSE>，第 1、2、4 條；商用自架需要 Enterprise 方案），所以不建議優先考慮。
+
+## 安全性
+
+- **從 CDN 執行的程式檔都有 SRI 檢查**：函式庫本體（Transformers.js 4.3.2）與 ONNX Runtime Web 的 `.mjs`、`.wasm` 三個檔案，
+  固定版本並記錄 SHA-384（`js/core/catalog.js` 的 `RUNTIME`）。系統用 `fetch(網址, { integrity })` 下載，
+  雜湊不符時瀏覽器直接拒絕；通過後才轉成 blob 網址執行。背景 Worker 與多執行緒 Worker 也都從這些 blob 網址建立，
+  不會再向 CDN 抓一份沒驗證過的。
+- **模型檔固定在 commit**：每個模型（含 processor、tokenizer、EVA-02 用的類別名稱設定檔）都從 `catalog.js` 記錄的
+  Hugging Face commit 下載，對方之後在 main 重新匯出也不會在背後換成沒驗證過的檔案。
+- 頁面裡的文字一律用 `textContent` 產生，沒有 `innerHTML`。
+
+## 主要來源
+
+- D-FINE：論文 <https://arxiv.org/abs/2410.13842>，分數表 <https://github.com/Peterande/D-FINE>
+- Co-DETR／Co-DINO：論文 <https://arxiv.org/abs/2211.12860>，分數表與授權 <https://github.com/Sense-X/Co-DETR>
+- RF-DETR：論文 <https://arxiv.org/abs/2511.09554>，分數表 <https://github.com/roboflow/rf-detr>
+- OWLv2：論文 <https://arxiv.org/abs/2306.09683>，官方 checkpoint 分數表 <https://github.com/google-research/scenic/tree/main/scenic/projects/owl_vit>；Grounding DINO：<https://arxiv.org/abs/2303.05499>
+- EVA-02：論文 <https://arxiv.org/abs/2303.11331>，timm 分數總表 <https://github.com/huggingface/pytorch-image-models/blob/main/results/results-imagenet.csv>，ONNX 檔（第三方匯出、固定 commit）<https://huggingface.co/dnth/eva02_large_patch14_448>
+- CoCa <https://arxiv.org/abs/2205.01917>；model soups <https://arxiv.org/abs/2203.05482>；CoAtNet <https://arxiv.org/abs/2106.04803>；InternImage <https://github.com/OpenGVLab/InternImage>
+- BEiT：<https://github.com/microsoft/unilm/tree/master/beit>；ConvNeXt V2：<https://github.com/facebookresearch/ConvNeXt-V2>
+- SigLIP 2：<https://arxiv.org/abs/2502.14786>；PE-Core：<https://arxiv.org/abs/2504.13181>
+- DINOv3：論文 <https://arxiv.org/abs/2508.10104>，各尺寸 Ox.-H 分數表（模型卡）<https://huggingface.co/facebook/dinov3-vith16plus-pretrain-lvd1689m>，授權 <https://ai.meta.com/resources/models-and-libraries/dinov3-license>
+- Transformers.js：<https://huggingface.co/docs/transformers.js>；ONNX 權重皆來自 <https://huggingface.co/onnx-community>、<https://huggingface.co/Xenova> 與上面列出的第三方匯出
+- Subresource Integrity：<https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity>
+- 資料集：COCO <https://cocodataset.org/>、Objects365 <https://www.objects365.org/>、ImageNet <https://www.image-net.org/>、LVIS <https://www.lvisdataset.org/>
+
+完整清單（含每個模型的授權與發表時間）在頁面最下方「模型與資料來源」，資料定義在 `js/core/catalog.js`。
+
+## 專案結構
+
+```
+index.html              頁面
+css/style.css           全部樣式（淺色 / 深色兩組設計變數）
+js/core/                純邏輯，不碰 DOM，可在 Node 測試
+  catalog.js              模型目錄：repo、commit、精度、下載量、評測分數、來源、未採用的模型；CDN 程式檔的 SRI 雜湊
+  detr.js                 D-FINE 輸出解碼（sigmoid + top-k）、座標轉換
+  prompts.js              「中文=english」候選類別解析
+  pixels.js               直接執行 ONNX 時的像素轉換、softmax、記憶體不足判斷
+  labels.js  detection.js  geometry.js  knn.js  history.js  metrics.js  media.js
+js/app/                 DOM 與模型整合
+  models.js               以 SRI 驗證載入 Transformers.js 與 ONNX Runtime、各模型的 WebGPU/CPU 選擇、CPU 背景執行、下載確認、記憶體管理
+  model-picker.js         各分頁的模型選單與規格列
+  mode-detect.js  mode-find.js  mode-classify.js  mode-describe.js  mode-custom.js
+  sources-panel.js        「模型與資料來源」表格
+  ui.js  source.js  stage.js  history-panel.js  main.js
+tests/                  js/core 的單元測試（npm test）
+serve.py                start.bat 用的本機伺服器（多送 COOP / COEP 標頭）
+start.bat               Windows 啟動腳本
+LICENSE                 程式碼授權（MIT）
+CONTRIBUTING.md         參與貢獻的方式
+```
+
+### 為什麼影像分類的 EVA-02-L 不走 Transformers.js 的 pipeline
+
+EVA-02-L 是能在瀏覽器執行的公開權重中 ImageNet 分數最高的（timm 收錄的模型中第 1 名，90.054%），但沒有 Transformers.js 的設定檔。
+這裡直接載入一個第三方用 timm 官方權重匯出的 ONNX 檔（固定在某個 commit），影像先拉伸成 448×448、
+轉成 0–255 的 RGB 平面再送進去，輸出自己做 softmax；類別名稱取自 ConvNeXt V2 的 config.json（同為 ImageNet-1k 標準順序）。
+
+### 為什麼自訂文字分類不用 Transformers.js 內建的 pipeline
+
+內建的 zero-shot pipeline 會把 SigLIP 的文字補到 tokenizer 設定的最大長度，而 SigLIP 2 的設定檔寫的是 1e30，
+結果直接當掉（Invalid array length）。這裡照 SigLIP 2 官方說明，固定補到 64 個 token，並把類別名稱轉成小寫。
+
+### 為什麼物件偵測不用 Transformers.js 內建的 pipeline
+
+內建的 `object-detection` pipeline 用原始 DETR 的後處理：softmax，並把最後一個類別當成背景丟掉。
+D-FINE 是用 sigmoid 訓練、沒有背景類別，套用那套邏輯會永遠偵測不到「牙刷」（COCO 第 80 類），
+而且信心度會失真。`js/core/detr.js` 改用 D-FINE 官方的 sigmoid + top-k 解碼。
+
+## 開發
+
+```bash
+npm test              # js/core 的單元測試（Node.js 內建的 node:test）
+npm run test:server   # serve.py 的測試（Python 內建的 unittest）
+npm run coverage      # 覆蓋率
+```
+
+不需要安裝任何套件，頁面本身也沒有建置步驟。需要 Node.js 22 以上（`package.json` 的 `engines`）與 Python 3.9 以上。
+
+`serve.py` 只綁 127.0.0.1，不提供資料夾列表，「.」開頭的路徑（`.git`、`.env` 等）一律回 404。
+
+ONNX Runtime Web 固定在一個開發版（`js/core/catalog.js` 的 `RUNTIME.ortVersion`），版本必須等於 Transformers.js 內建的版本，
+並以 SHA-384 驗證；要升級時，三個 CDN 檔案的版本與雜湊要一起更新，並在瀏覽器實測。
+
+## 參與貢獻
+
+歡迎回報問題或送出修改，做法見 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 授權
+
+**本專案的程式碼**（HTML、CSS、JavaScript、Python、批次檔與測試）採用 [MIT 授權](LICENSE)。
+
+**AI 模型不包含在這個專案裡**：頁面執行時才從 Hugging Face 下載，各模型有自己的授權，使用前請自行確認，特別是商業用途：
+
+| 模型 | 授權 | 注意 |
+|------|------|------|
+| D-FINE-X、D-FINE-M | Apache-2.0 | 以 Objects365 預訓練，另受該資料集條款約束；商用前請確認 |
+| OWLv2 L/14、B/16 | Apache-2.0 | |
+| EVA-02-L/14 | MIT（timm 權重） | ONNX 檔由第三方匯出 |
+| ConvNeXt V2-L（03 的輕量版） | CC-BY-NC 4.0 | **僅限非商業用途** |
+| SigLIP 2 g/16、B/16 | Apache-2.0 | |
+| DINOv3 ViT-B/16 | DINOv3 License（Meta 自訂授權） | 不是 Apache／MIT，使用前請閱讀 <https://ai.meta.com/resources/models-and-libraries/dinov3-license> |
+
+執行時從 CDN 載入的函式庫：Transformers.js（Apache-2.0）、ONNX Runtime Web（MIT）。
+評測與實測用到的資料集（COCO、Objects365、ImageNet、LVIS）只用來比較分數，沒有包含在專案裡。

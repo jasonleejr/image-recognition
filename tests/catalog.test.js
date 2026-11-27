@@ -1,0 +1,329 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const catalog = require('../js/core/catalog');
+
+test('每一項能力都恰好有一個預設（最強）模型與一個輕量模型', () => {
+  catalog.CAPABILITIES.forEach((cap) => {
+    const tiers = catalog.modelsFor(cap.id).map((m) => m.tier).sort();
+    assert.deepEqual(tiers, ['best', 'light'], cap.id);
+  });
+});
+
+test('預設模型的公開分數不低於同能力的輕量模型', () => {
+  catalog.CAPABILITIES.forEach((cap) => {
+    const best = catalog.defaultModel(cap.id);
+    const light = catalog.modelsFor(cap.id).find((m) => m.tier === 'light');
+    if (best.score && light.score) {
+      assert.equal(best.score.metric, light.score.metric, cap.id);
+      assert.ok(best.score.value >= light.score.value, cap.id);
+    }
+  });
+});
+
+test('每個模型都有來源網址、授權、兩種裝置的精度與下載量', () => {
+  catalog.MODELS.forEach((m) => {
+    assert.ok(m.sources.length > 0, m.key);
+    m.sources.forEach((s) => assert.match(s.url, /^https:\/\//, m.key));
+    assert.ok(m.license, m.key);
+    ['webgpu', 'wasm'].forEach((device) => {
+      assert.match(catalog.dtypeFor(m, device), /^(fp32|fp16|q8|q4|q4f16)$/, m.key);
+      assert.ok(catalog.downloadMB(m, device) > 0, m.key);
+    });
+  });
+});
+
+test('每個模型都固定在 Hugging Face 的某個 commit，不會在背後換成沒驗證過的檔案', () => {
+  catalog.MODELS.forEach((m) => {
+    assert.match(m.revision, /^[0-9a-f]{40}$/, m.key);
+  });
+});
+
+test('從 CDN 執行的程式檔都固定版本並附 SHA-384（SRI）', () => {
+  const { library, ortFactory, ortWasm, ortVersion } = catalog.RUNTIME;
+  [library, ortFactory, ortWasm].forEach((asset) => {
+    assert.match(asset.url, /^https:\/\/cdn\.jsdelivr\.net\/npm\/[@\w/.-]+@\d+\.\d+\.\d+[\w.-]*\/dist\/[\w.-]+$/, asset.name);
+    assert.match(asset.integrity, /^sha384-[A-Za-z0-9+/]{64}$/, asset.name);
+    assert.ok(asset.type, asset.name);
+  });
+  // ONNX Runtime 的 .mjs 與 .wasm 必須是函式庫內建的同一版
+  [ortFactory, ortWasm].forEach((asset) => assert.ok(asset.url.includes(`onnxruntime-web@${ortVersion}/`), asset.name));
+  assert.equal(ortWasm.type, 'application/wasm');
+});
+
+test('deviceFor：每個模型各自決定裝置，顯示卡缺 shader-f16 時只有半精度模型改用 CPU', () => {
+  const owl = catalog.findModel('owlv2-l14-stft'); // 顯示卡用 fp16
+  const dfine = catalog.findModel('dfine-x-obj2coco'); // 顯示卡用 fp32
+  const siglip = catalog.findModel('siglip2-g16-384'); // 影像 q4，文字在顯示卡上用 fp16
+  const eva = catalog.findModel('eva02-l14-448'); // fp32
+  assert.equal(catalog.deviceFor(owl, 'webgpu-f16'), 'webgpu');
+  assert.equal(catalog.deviceFor(owl, 'webgpu'), 'wasm');
+  assert.equal(catalog.deviceFor(dfine, 'webgpu'), 'webgpu');
+  assert.equal(catalog.deviceFor(siglip, 'webgpu'), 'wasm'); // 文字模型需要 shader-f16
+  assert.equal(catalog.deviceFor(siglip, 'webgpu-f16'), 'webgpu');
+  assert.equal(catalog.deviceFor(eva, 'webgpu'), 'webgpu');
+  [owl, dfine, siglip].forEach((m) => assert.equal(catalog.deviceFor(m, 'none'), 'wasm', m.key));
+  assert.equal(catalog.needsShaderF16('q4f16'), true);
+  assert.equal(catalog.needsShaderF16('q4'), false);
+});
+
+test('實測會變差的精度不用：SigLIP 2 不用 8-bit 與 q4f16，自訂辨識的預設用原始精度', () => {
+  // 實測：SigLIP 2 B/16 8-bit 在 80 類零樣本 Top-1 由 61/100 掉到 36/100；q4f16 有把貓排成「汽車」的報告
+  catalog.modelsFor('describe').forEach((m) => {
+    ['webgpu', 'wasm'].forEach((device) => {
+      assert.ok(!['q8', 'q4f16', 'fp16'].includes(catalog.dtypeFor(m, device)), `${m.key} ${device}`);
+    });
+  });
+  // 文字模型：顯示卡 fp16（4-bit 在 WebGPU 上建立失敗）、CPU 4-bit（B/16 實測與 fp32 同為 61/100）
+  catalog.modelsFor('describe').forEach((m) => {
+    assert.equal(catalog.textDtypeFor(m, 'webgpu'), 'fp16', m.key);
+    assert.equal(catalog.textDtypeFor(m, 'wasm'), 'q4', m.key);
+  });
+  assert.equal(catalog.precisionText(catalog.findModel('siglip2-g16-384'), 'webgpu'), '影像 q4／文字 fp16');
+  assert.equal(catalog.precisionText(catalog.findModel('dfine-x-obj2coco'), 'wasm'), 'q8');
+  const custom = catalog.defaultModel('custom');
+  assert.equal(catalog.dtypeFor(custom, 'webgpu'), 'fp32');
+  assert.equal(catalog.dtypeFor(custom, 'wasm'), 'fp32');
+});
+
+test('本系統實測的數字格式正確；同一能力的預設與輕量版用同一個實測項目比較', () => {
+  // 自訂辨識：ViT-B fp32 75/100、4-bit 77/100，配對檢定 p = 0.75，視為相同；同分時預設用沒有量化的檔案
+  catalog.CAPABILITIES.forEach((cap) => {
+    const [best, light] = ['best', 'light'].map((tier) => catalog.modelsFor(cap.id).find((m) => m.tier === tier));
+    if (best.measured && light.measured) {
+      assert.equal(best.measured.benchmark, light.measured.benchmark, cap.id);
+    }
+  });
+  catalog.MODELS.filter((m) => m.measured).forEach((m) => {
+    assert.ok(m.measured.correct > 0 && m.measured.correct <= m.measured.total, m.key);
+    assert.match(catalog.formatMeasured(m.measured), /\d+\/\d+$/, m.key);
+  });
+  assert.equal(catalog.formatMeasured(undefined), '');
+});
+
+test('模型代號不重複', () => {
+  const keys = catalog.MODELS.map((m) => m.key);
+  assert.equal(new Set(keys).size, keys.length);
+});
+
+test('被淘汰的模型都附理由與來源，且對應到存在的能力', () => {
+  const ids = new Set([...catalog.CAPABILITIES.map((c) => c.id), 'all']);
+  catalog.REJECTED.forEach((r) => {
+    assert.ok(ids.has(r.capability), r.name);
+    assert.ok(r.reason.length > 5, r.name);
+    assert.match(r.url, /^https:\/\//, r.name);
+  });
+});
+
+test('needsConsent：超過門檻的下載要先詢問；未知裝置視為 wasm', () => {
+  const small = catalog.findModel('dfine-m-obj2coco');
+  const big = catalog.findModel('eva02-l14-448');
+  assert.equal(catalog.needsConsent(small, 'webgpu'), false);
+  assert.equal(catalog.needsConsent(big, 'webgpu'), true);
+  assert.equal(catalog.dtypeFor(small, 'webgl'), 'q8');
+});
+
+test('直接執行 ONNX 的模型（raw）設定完整，且固定在某個 commit', () => {
+  const raws = catalog.MODELS.filter((m) => m.raw);
+  assert.ok(raws.length > 0);
+  raws.forEach((m) => {
+    assert.match(m.revision, /^[0-9a-f]{40}$/, m.key);
+    assert.match(m.raw.labelsRevision, /^[0-9a-f]{40}$/, m.key);
+    ['file', 'input', 'output', 'labelsFrom'].forEach((field) => assert.ok(m.raw[field], `${m.key}.${field}`));
+    assert.ok(Number.isInteger(m.raw.size) && m.raw.size > 0, m.key);
+  });
+});
+
+test('分數低於某個預設模型的同類模型，不會被誤標成最強', () => {
+  catalog.REJECTED.filter((r) => r.capability !== 'all').forEach((r) => {
+    const best = catalog.defaultModel(r.capability);
+    assert.notEqual(r.name, best.name, r.name);
+  });
+});
+
+test('evictionPlan：最多留兩個模型，最近用過的優先', () => {
+  const plan = catalog.evictionPlan(['dfine-m-obj2coco', 'owlv2-b16-ensemble'], 'dinov3-vitb16', 'webgpu');
+  assert.deepEqual(plan.keep, ['dinov3-vitb16', 'dfine-m-obj2coco']);
+  assert.deepEqual(plan.evict, ['owlv2-b16-ensemble']);
+});
+
+test('evictionPlan：CPU 模式下兩個大型模型不會同時留在 WASM 記憶體', () => {
+  // EVA-02-L（1246 MB）還在 WASM 記憶體時，再載入 1.9 GB 的模型實測會配置失敗
+  const plan = catalog.evictionPlan(['eva02-l14-448'], 'siglip2-g16-384', 'wasm');
+  assert.deepEqual(plan.keep, ['siglip2-g16-384']);
+  assert.deepEqual(plan.evict, ['eva02-l14-448']);
+  // 顯示卡模式一般只受數量限制
+  assert.deepEqual(catalog.evictionPlan(['eva02-l14-448'], 'dinov3-vitb16', 'webgpu').evict, []);
+  // 但 1.5 GB 以上的模型不論裝置都獨占：瀏覽器實測 SigLIP 2 g/16 在另一個模型還在時建立失敗（std::bad_alloc）
+  assert.deepEqual(catalog.evictionPlan(['dinov3-vitb16', 'dfine-x-obj2coco'], 'siglip2-g16-384', 'webgpu'), { keep: ['siglip2-g16-384'], evict: ['dinov3-vitb16', 'dfine-x-obj2coco'] });
+  // 小模型可以和大型模型並存；本身就超過上限的模型（SigLIP 2 g/16，2.2 GB）載入時其他模型全部先釋放
+  assert.deepEqual(catalog.evictionPlan(['dfine-x-obj2coco'], 'dinov3-vitb16', 'wasm').keep, ['dinov3-vitb16', 'dfine-x-obj2coco']);
+  assert.deepEqual(catalog.evictionPlan(['dfine-x-obj2coco'], 'siglip2-g16-384', 'wasm').evict, ['dfine-x-obj2coco']);
+});
+
+test('evictionPlan：各模型裝置不同時，只有在 CPU 上的模型計入 WASM 記憶體', () => {
+  // 顯示卡不支援 shader-f16：OWLv2（fp16）改用 CPU，EVA-02-L 仍在顯示卡
+  const devices = (key) => catalog.deviceFor(catalog.findModel(key), 'webgpu');
+  const plan = catalog.evictionPlan(['eva02-l14-448'], 'owlv2-l14-stft', devices);
+  assert.deepEqual(plan.keep, ['owlv2-l14-stft', 'eva02-l14-448']);
+  assert.deepEqual(plan.evict, []);
+});
+
+test('evictionPlan：已在清單中的模型不會重複，也不會被自己擠掉', () => {
+  const plan = catalog.evictionPlan(['eva02-l14-448', 'dfine-x-obj2coco'], 'eva02-l14-448', 'wasm');
+  assert.deepEqual(plan.keep, ['eva02-l14-448', 'dfine-x-obj2coco']);
+  assert.deepEqual(plan.evict, []);
+});
+
+test('isSlowOnCpu：只有 CPU 模式下的大型模型才提醒', () => {
+  assert.equal(catalog.isSlowOnCpu(catalog.findModel('siglip2-g16-384'), 'wasm'), true);
+  assert.equal(catalog.isSlowOnCpu(catalog.findModel('siglip2-g16-384'), 'webgpu'), false);
+  assert.equal(catalog.isSlowOnCpu(catalog.findModel('dfine-x-obj2coco'), 'wasm'), false);
+});
+
+test('findModel / defaultModel 遇到未知代號時丟出錯誤', () => {
+  assert.throws(() => catalog.findModel('nope'), /未知/);
+  assert.throws(() => catalog.defaultModel('nope'), /找不到/);
+});
+
+test('formatSize 與 formatScore 的顯示格式', () => {
+  assert.equal(catalog.formatSize(126), '126 MB');
+  assert.equal(catalog.formatSize(1489), '1.5 GB');
+  assert.equal(catalog.formatSize(Number.NaN), '—');
+  assert.equal(catalog.formatScore({ metric: 'AP', value: 59.3 }), 'AP 59.3');
+  assert.equal(catalog.formatScore({ metric: 'Top-1', value: 88.6, unit: '%' }), 'Top-1 88.6%');
+  assert.equal(catalog.formatScore(null), '官方未公布');
+});
+
+test('目錄資料不可被修改', () => {
+  assert.ok(Object.isFrozen(catalog.MODELS));
+  assert.ok(Object.isFrozen(catalog.MODELS[0].score));
+  assert.ok(Object.isFrozen(catalog.REJECTED[0]));
+});
+
+test('顯示卡模式不使用實測壞掉的精度：D-FINE 不用 fp16 / q4f16，ConvNeXt V2 不用 fp16', () => {
+  // headless Edge 158 實測：D-FINE fp16 / q4f16 在 WebGPU 上偵測不到任何物件；ConvNeXt V2 fp16 輸出 NaN
+  ['dfine-x-obj2coco', 'dfine-m-obj2coco'].forEach((key) => {
+    assert.equal(catalog.dtypeFor(catalog.findModel(key), 'webgpu'), 'fp32', key);
+  });
+  assert.notEqual(catalog.dtypeFor(catalog.findModel('convnextv2-l-384'), 'webgpu'), 'fp16');
+});
+
+test('DINOv3 在顯示卡與 CPU 用同一種精度，匯出的自訂模型換電腦也能沿用', () => {
+  catalog.modelsFor('custom').forEach((m) => {
+    assert.equal(catalog.dtypeFor(m, 'webgpu'), catalog.dtypeFor(m, 'wasm'), m.key);
+  });
+});
+
+test('未採用清單列出分數更高、但不能在瀏覽器用的模型，並寫明原因', () => {
+  const names = catalog.REJECTED.map((r) => r.name);
+  [
+    'Co-DINO ViT-L（Objects365 預訓練）',
+    'RF-DETR-2XL',
+    'InternImage-G',
+    'CoCa（微調）',
+    'PE-Core G/14-448（Meta Perception Encoder）',
+    'DINOv3 ViT-7B/16',
+    'DINOv3 ViT-H+/16',
+  ].forEach((name) => {
+    assert.ok(names.includes(name), name);
+  });
+  catalog.REJECTED.forEach((r) => {
+    assert.ok(r.reason.length > 0 && /^https:\/\//.test(r.url), r.name);
+  });
+  // 不再宣稱 DINOv3「每一項都最強」
+  assert.ok(!catalog.REJECTED.some((r) => r.reason.includes('目前公開評測中最強')));
+});
+
+test('cpuRuntimeText：寫清楚是背景或前景執行，以及執行緒數', () => {
+  assert.equal(catalog.cpuRuntimeText({ background: true, threads: 4 }), 'CPU · 背景執行 · 4 執行緒');
+  assert.equal(catalog.cpuRuntimeText({ background: false, threads: 1 }), 'CPU · 前景執行，計算時畫面會停住 · 1 執行緒');
+  assert.equal(catalog.cpuRuntimeText({ background: true, threads: null }), 'CPU · 背景執行');
+});
+
+test('cpuWarningText：前景執行時明說畫面會停住並建議 start.bat；背景執行時不嚇人', () => {
+  const foreground = catalog.cpuWarningText({ background: false, fromFile: true });
+  assert.match(foreground, /直接開啟 index\.html/);
+  assert.match(foreground, /頁面會停住/);
+  assert.match(foreground, /start\.bat/);
+  const background = catalog.cpuWarningText({ background: true, fromFile: false });
+  assert.match(background, /背景執行/);
+  assert.doesNotMatch(background, /停住/);
+});
+
+test('isConstrainedDevice：手機、平板與記憶體 4 GB 以下的裝置算「資源有限」，一般電腦不算', () => {
+  const ua = {
+    android: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+    iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+    ipadOs: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+    windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0',
+  };
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.android, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.iphone, maxTouchPoints: 5 }), true);
+  // iPadOS 的 Safari 預設偽裝成 Mac，只能靠觸控點數分辨
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.ipadOs, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.ipadOs, maxTouchPoints: 0 }), false);
+  assert.equal(catalog.isConstrainedDevice({ uaMobile: true, userAgent: ua.windows }), true);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.windows, deviceMemory: 8 }), false);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.windows, deviceMemory: 4 }), true);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.windows }), false);
+  assert.equal(catalog.isConstrainedDevice(), false);
+  // 觸控筆電不是手機：有觸控、但不是行動版瀏覽器、記憶體也夠
+  assert.equal(catalog.isConstrainedDevice({ userAgent: ua.windows, maxTouchPoints: 10, deviceMemory: 8 }), false);
+});
+
+test('isConstrainedDevice：Firefox Android、Android「電腦版網站」模式與邊界值', () => {
+  const firefoxAndroid = 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0';
+  // Android Chrome 的「電腦版網站」：User-Agent 偽裝成 Linux 桌機、userAgentData.mobile 也是 false，只剩觸控點數可分辨
+  const androidDesktopSite = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+  const chromebook = 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+  const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+  assert.equal(catalog.isConstrainedDevice({ userAgent: firefoxAndroid, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isConstrainedDevice({ uaMobile: false, userAgent: androidDesktopSite, maxTouchPoints: 5, deviceMemory: 8 }), true);
+  assert.equal(catalog.isConstrainedDevice({ uaMobile: false, userAgent: androidDesktopSite, maxTouchPoints: 0, deviceMemory: 8 }), false);
+  // 觸控 Chromebook 是電腦，不算
+  assert.equal(catalog.isConstrainedDevice({ uaMobile: false, userAgent: chromebook, maxTouchPoints: 10, deviceMemory: 8 }), false);
+  // userAgentData 說不是行動版，但 User-Agent 是 Android，仍算
+  assert.equal(catalog.isConstrainedDevice({ uaMobile: false, userAgent: firefoxAndroid }), true);
+  // 記憶體：4 GB（含）以下算；不是數字時忽略
+  assert.equal(catalog.isConstrainedDevice({ userAgent: windows, deviceMemory: 0.5 }), true);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: windows, deviceMemory: 4.01 }), false);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: windows, deviceMemory: Number.NaN }), false);
+  assert.equal(catalog.isConstrainedDevice({ userAgent: windows, deviceMemory: '2' }), false);
+});
+
+test('gateTone：CPU 提醒、或資源有限的裝置選了最強版時用警示色，其他情況不用', () => {
+  const best = catalog.findModel('siglip2-g16-384');
+  const light = catalog.findModel('siglip2-b16-224');
+  assert.equal(catalog.gateTone({ cpuWarning: '很慢', model: light, constrained: false }), 'warn');
+  assert.equal(catalog.gateTone({ cpuWarning: '', model: best, constrained: true }), 'warn');
+  assert.equal(catalog.gateTone({ cpuWarning: '', model: light, constrained: true }), '');
+  assert.equal(catalog.gateTone({ cpuWarning: '', model: best, constrained: false }), '');
+});
+
+test('defaultModel：資源有限的裝置每個分頁都預設輕量版，其他裝置仍預設最強版', () => {
+  catalog.CAPABILITIES.forEach((cap) => {
+    assert.equal(catalog.defaultModel(cap.id).tier, 'best', cap.id);
+    assert.equal(catalog.defaultModel(cap.id, { constrained: false }).tier, 'best', cap.id);
+    assert.equal(catalog.defaultModel(cap.id, { constrained: true }).tier, 'light', cap.id);
+  });
+});
+
+test('deviceNoteText：只在資源有限的裝置上說明為什麼用輕量版，或提醒最強版可能載不動', () => {
+  const light = catalog.findModel('siglip2-b16-224');
+  const best = catalog.findModel('siglip2-g16-384');
+  assert.match(catalog.deviceNoteText(light, true), /輕量版/);
+  assert.match(catalog.deviceNoteText(light, true), /模型/);
+  assert.match(catalog.deviceNoteText(best, true), /記憶體/);
+  assert.equal(catalog.deviceNoteText(light, false), '');
+  assert.equal(catalog.deviceNoteText(best, false), '');
+});
+
+test('cpuWarningText：顯示卡可用、只是不支援 shader-f16 時照實說明，不叫使用者改用 start.bat', () => {
+  const text = catalog.cpuWarningText({ background: false, fromFile: false, gpu: 'webgpu' });
+  assert.match(text, /shader-f16/);
+  assert.match(text, /輕量版/);
+  assert.doesNotMatch(text, /start\.bat/);
+  assert.doesNotMatch(text, /沒有可用的顯示卡/);
+});
