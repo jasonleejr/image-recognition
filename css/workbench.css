@@ -261,6 +261,13 @@ body:has(#status[data-tone="busy"]) .viewer::after {
   animation: rise var(--duration-normal) var(--ease-out);
 }
 
+/* 手機等資源有限的裝置：不用毛玻璃，改成不透明底色（見 hero.css 的 .is-lite 說明） */
+.is-lite .gate {
+  background: var(--plate);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* 確認框出現時藏起「沒有影像輸入」提示，避免兩段文字疊在一起（保留它的高度，影像區不會跳動） */
 .viewer:has(> .gate:not([hidden])) > .placeholder {
   visibility: hidden;

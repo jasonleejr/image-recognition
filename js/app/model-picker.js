@@ -11,17 +11,10 @@
   const TIER_TEXT = Object.freeze({ best: '最強', light: '輕量' });
 
   /**
-   * 開啟頁面時判斷一次：手機、平板或記憶體 4 GB 以下的裝置，每個分頁預設用輕量版（見 catalog.isConstrainedDevice）。
-   * main.js 的下載確認框也用這個結果說明原因。
+   * 開啟頁面時判斷一次（在 models.js）：手機、平板或記憶體 4 GB 以下的裝置，每個分頁預設用輕量版
+   * （見 catalog.isConstrainedDevice）。main.js 的下載確認框也用這個結果說明原因。
    */
-  const deviceProfile = Object.freeze({
-    constrained: catalog.isConstrainedDevice({
-      uaMobile: navigator.userAgentData ? navigator.userAgentData.mobile : undefined,
-      userAgent: navigator.userAgent,
-      maxTouchPoints: navigator.maxTouchPoints,
-      deviceMemory: navigator.deviceMemory,
-    }),
-  });
+  const { deviceProfile } = root.VisionApp.models;
 
   /**
    * @param {string} capability
@@ -32,10 +25,15 @@
     const options = catalog.modelsFor(capability);
     let listener = () => {};
 
+    // iPhone／iPad 一律用 CPU，太大的最強版一定超過 iOS 給分頁的記憶體：留在選單裡說明原因，但不能選
+    const blocked = (m) => deviceProfile.appleMobile && catalog.isBlockedOnAppleMobile(m);
     nodes.select.replaceChildren(
-      ...options.map((m) =>
-        ui.el('option', { text: `${TIER_TEXT[m.tier]}｜${m.name}`, attrs: { value: m.key } }),
-      ),
+      ...options.map((m) => {
+        const note = blocked(m) ? '（iPhone／iPad 記憶體不夠）' : '';
+        const option = ui.el('option', { text: `${TIER_TEXT[m.tier]}｜${m.name}${note}`, attrs: { value: m.key } });
+        option.disabled = blocked(m);
+        return option;
+      }),
     );
     nodes.select.value = catalog.defaultModel(capability, { constrained: deviceProfile.constrained }).key;
 

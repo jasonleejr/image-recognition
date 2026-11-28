@@ -373,6 +373,13 @@ input[type="range"] {
   animation: rise var(--duration-normal) var(--ease-out);
 }
 
+/* 手機等資源有限的裝置：不用毛玻璃（見 hero.css 的 .is-lite 說明） */
+.is-lite .toast {
+  background: var(--plate);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .toast::before {
   content: "";
   flex: 0 0 auto;

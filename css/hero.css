@@ -417,6 +417,22 @@
   font-size: var(--text-xs);
 }
 
+/* ============ 手機等資源有限的裝置（hero.js 加上 .is-lite） ============ */
+/* 毛玻璃要每一幀重算背後的畫面、1000px 的光暈與 140px 的模糊陰影都佔繪圖記憶體；iPhone 的分頁記憶體很少，全部省掉 */
+.is-lite .topbar {
+  background: rgba(0, 0, 0, 0.94);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.is-lite .hero::after {
+  display: none;
+}
+
+.is-lite .hero-visual {
+  box-shadow: var(--sheen);
+}
+
 /* ============ 響應式 ============ */
 @media (max-width: 1060px) {
   .mode-strip {

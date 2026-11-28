@@ -57,15 +57,16 @@
   /**
    * @param {string} message
    * @param {'info'|'success'|'warn'|'error'} [tone]
+   * @param {number} [durationMs] 顯示多久；長的說明（例如「上次跳掉」）要給比較久
    */
-  function toast(message, tone = 'info') {
+  function toast(message, tone = 'info', durationMs = TOAST_DURATION_MS) {
     const item = el('div', {
       className: `toast toast-${tone}`,
       text: message,
       attrs: { role: tone === 'error' ? 'alert' : 'status' },
     });
     $('#toasts').append(item);
-    setTimeout(() => item.remove(), TOAST_DURATION_MS);
+    setTimeout(() => item.remove(), durationMs);
   }
 
   /** @param {unknown} error */

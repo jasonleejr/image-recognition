@@ -327,3 +327,65 @@ test('cpuWarningText：顯示卡可用、只是不支援 shader-f16 時照實說
   assert.doesNotMatch(text, /start\.bat/);
   assert.doesNotMatch(text, /沒有可用的顯示卡/);
 });
+
+test('isAppleMobile：iPhone、iPad（含偽裝成 Mac 的 iPadOS）與 iPhone 上的 Chrome 都算，Android 與電腦不算', () => {
+  const ua = {
+    iphoneSafari: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1',
+    iphoneChrome: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/142.0.0.0 Mobile/15E148 Safari/604.1',
+    ipadOld: 'Mozilla/5.0 (iPad; CPU OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1',
+    ipadOs: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15',
+    android: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+    windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+  };
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.iphoneSafari, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.iphoneChrome, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.ipadOld, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.ipadOs, maxTouchPoints: 5 }), true);
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.ipadOs, maxTouchPoints: 0 }), false, 'Mac 電腦沒有觸控點');
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.android, maxTouchPoints: 5 }), false);
+  assert.equal(catalog.isAppleMobile({ userAgent: ua.windows, maxTouchPoints: 0 }), false);
+  assert.equal(catalog.isAppleMobile(), false);
+});
+
+test('evictionPlan：可以指定最多留幾個模型，手機上只留接下來要用的那一個', () => {
+  const plan = catalog.evictionPlan(['dfine-m-obj2coco', 'owlv2-b16-ensemble'], 'dinov3-vitb16', 'wasm', catalog.CONSTRAINED_MAX_RESIDENT);
+  assert.equal(catalog.CONSTRAINED_MAX_RESIDENT, 1);
+  assert.deepEqual(plan.keep, ['dinov3-vitb16']);
+  assert.deepEqual(plan.evict, ['dfine-m-obj2coco', 'owlv2-b16-ensemble']);
+  // 沒有指定時維持原本的上限
+  assert.equal(catalog.evictionPlan(['dfine-m-obj2coco'], 'dinov3-vitb16', 'wasm').keep.length, catalog.MAX_RESIDENT);
+});
+
+test('evictionPlan：上限必須是正整數', () => {
+  assert.throws(() => catalog.evictionPlan([], 'dinov3-vitb16', 'wasm', 0), RangeError);
+  assert.throws(() => catalog.evictionPlan([], 'dinov3-vitb16', 'wasm', 1.5), RangeError);
+});
+
+test('isBlockedOnAppleMobile：iPhone／iPad 上，CPU 版 400 MB 以上的最強版不能選；輕量版是唯一的選擇，一律保留', () => {
+  assert.equal(catalog.isBlockedOnAppleMobile(catalog.findModel('eva02-l14-448')), true);
+  assert.equal(catalog.isBlockedOnAppleMobile(catalog.findModel('siglip2-g16-384')), true);
+  assert.equal(catalog.isBlockedOnAppleMobile(catalog.findModel('owlv2-l14-stft')), true);
+  assert.equal(catalog.isBlockedOnAppleMobile(catalog.findModel('dfine-x-obj2coco')), false, '65 MB 的最強版照樣能選');
+  for (const capability of ['detect', 'find', 'classify', 'describe', 'custom']) {
+    const light = catalog.defaultModel(capability, { constrained: true });
+    assert.equal(catalog.isBlockedOnAppleMobile(light), false, `${capability} 的輕量版 ${light.name} 在 iPhone 上必須能選`);
+  }
+});
+
+test('appleMobileWarningText：說明 iPhone 上可能因記憶體不足重新整理，不提電腦才有的 start.bat', () => {
+  const text = catalog.appleMobileWarningText();
+  assert.match(text, /iPhone/);
+  assert.match(text, /重新整理/);
+  assert.doesNotMatch(text, /start\.bat/);
+  assert.doesNotMatch(text, /這台電腦/);
+});
+
+test('deviceNoteText：最強版在這台裝置上不能選時，不叫使用者改用最強版', () => {
+  const light = catalog.defaultModel('describe', { constrained: true });
+  const usual = catalog.deviceNoteText(light, true);
+  assert.match(usual, /改用最強版/);
+  const blocked = catalog.deviceNoteText(light, true, { bestAvailable: false });
+  assert.doesNotMatch(blocked, /改用最強版/);
+  assert.match(blocked, /輕量版/);
+  assert.match(blocked, /記憶體不夠/);
+});

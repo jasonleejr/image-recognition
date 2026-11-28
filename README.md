@@ -43,8 +43,21 @@ v2.0 把所有模型換成「目前能在瀏覽器執行、而且實際執行的
 
 判斷邏輯在 `js/core/catalog.js` 的 `isConstrainedDevice`，有單元測試。版面在小手機（320 px）、手機（375 px）、平板（768 px）、桌機寬度都不會出現橫向捲動。
 
+這類裝置另外還會：
+
+- **一次只留一個模型**：切換模式時先釋放上一個模型，再載入新的（電腦上最多留兩個）。
+- **iPhone 與 iPad 一律用 CPU**：iOS 上的瀏覽器（Safari、Chrome 都一樣是 WebKit）給每個分頁的記憶體比電腦少很多，
+  超過時系統會直接把分頁關掉重新載入，網頁收不到任何錯誤。實測在 iPhone 的 Chrome 用顯示卡載入 fp32 模型後，
+  按按鈕或開攝影機頁面就會自己重新整理。改用 CPU 後模型換成 8-bit／4-bit，檔案小很多
+  （物件偵測的 8-bit 準確率實測與 fp32 相同，見上方「精度實測」），代價是辨識比較慢。判斷在 `catalog.isAppleMobile`。
+- **「上次跳掉」保護**（`js/core/crashguard.js`）：載入模型或辨識之前先在 localStorage 記一筆「正在做什麼」，做完就清掉。
+  如果分頁在這期間被系統關掉，下次開頁會讀到這筆紀錄：在顯示卡上當掉的話之後改用 CPU，在 CPU 上也當掉的話
+  之後每次下載模型前都先問，並在畫面上說明上次是在哪個模型、哪一步被關掉的。使用者自己關掉分頁時會清掉紀錄，不會誤判。
+- 拿掉毛玻璃、大光暈與大陰影這些吃繪圖記憶體的效果（`.is-lite`）。
+
 已驗證：在 Chromium 的手機模擬（Android、375×812）與平板模擬（768×1024）裡，版面正常，物件偵測輕量版可以正確辨識。
-尚未驗證：**實體手機與平板**（記憶體上限、速度、相機）。另外，相機與顯示卡加速只能在 `https://` 或 `localhost` 的網址使用，
+iPhone 的 Chrome 實測發現上面說的分頁重新載入問題，已改為用 CPU，**修正後還要再用實體 iPhone 確認**。
+另外，相機與顯示卡加速只能在 `https://` 或 `localhost` 的網址使用，
 用區域網路的 `http://192.168.x.x` 從手機開啟時，只能上傳照片、只能用 CPU。
 
 ## 第一次使用：模型下載量
@@ -213,6 +226,7 @@ js/core/                純邏輯，不碰 DOM，可在 Node 測試
   prompts.js              「中文=english」候選類別解析
   pixels.js               直接執行 ONNX 時的像素轉換、softmax、記憶體不足判斷
   scanfield.js            開頭動畫的計算：可重現的亂數、點陣與網格、掃描光帶、鎖定框
+  crashguard.js           「上次跳掉」保護：記錄載入／辨識中的步驟，分頁被系統關掉後改用更省記憶體的做法
   labels.js  detection.js  geometry.js  knn.js  history.js  metrics.js  media.js
 js/app/                 DOM 與模型整合
   models.js               以 SRI 驗證載入 Transformers.js 與 ONNX Runtime、各模型的 WebGPU/CPU 選擇、CPU 背景執行、下載確認、記憶體管理

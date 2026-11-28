@@ -15,6 +15,8 @@
 
   const ERROR_REPEAT_MS = 5000;
   const FLASH_MS = 250;
+  /** 「上次跳掉」的說明比較長，顯示久一點。 */
+  const CRASH_TOAST_MS = 12000;
   const GPU_NAME = 'GPU（WebGPU）';
 
   const dom = Object.freeze({
@@ -114,10 +116,15 @@
     const light = catalog.modelsFor(spec.capability).find((m) => m.tier === 'light' && m.key !== spec.key);
     const lightDevice = light ? models.knownDevice(light) : null;
     dom.gateTitle.textContent = `${mode.title}：第一次使用需要下載模型`;
-    // CPU 模式的大型模型：照實說會很慢、會不會卡住畫面，讓使用者自己決定要不要先用輕量版
-    const cpuWarning = catalog.isSlowOnCpu(spec, error.device) ? catalog.cpuWarningText(runtime) : '';
+    // CPU 模式的大型模型：照實說會很慢、會不會卡住畫面，讓使用者自己決定要不要先用輕量版；
+    // iPhone／iPad 另有寫給它的說明（重點是記憶體可能不夠，電腦用的 start.bat 建議不適用）
+    const slowOnCpu = catalog.isSlowOnCpu(spec, error.device);
+    const cpuWarningFor = () => (App.deviceProfile.appleMobile ? catalog.appleMobileWarningText() : catalog.cpuWarningText(runtime));
+    const cpuWarning = slowOnCpu ? cpuWarningFor() : '';
     // 手機、平板或記憶體較少的裝置：說明為什麼預設用輕量版，或提醒最強版可能載不動
-    const deviceNote = catalog.deviceNoteText(spec, App.deviceProfile.constrained);
+    const best = catalog.modelsFor(spec.capability).find((m) => m.tier === 'best');
+    const bestAvailable = !(App.deviceProfile.appleMobile && best && catalog.isBlockedOnAppleMobile(best));
+    const deviceNote = catalog.deviceNoteText(spec, App.deviceProfile.constrained, { bestAvailable });
     dom.gateText.textContent =
       `${spec.name}（${catalog.formatScore(spec.score)}）約 ${catalog.formatSize(catalog.downloadMB(spec, error.device))}。` +
       '下載一次後會存在瀏覽器快取，之後不必重新下載。影像仍然只在你的裝置上處理。' +
@@ -236,7 +243,12 @@
       if (!isCurrent()) {
         return;
       }
-      const result = await mode.infer(element);
+      // 手機上先記下「正在用哪個模型辨識」：如果這張辨識到一半分頁被系統關掉，下次開頁就會改用更省記憶體的做法
+      // 用模型實際使用的裝置（顯示卡失敗時會改用 CPU），而不是預估值
+      const spec = mode.picker.current();
+      const device = (await models.deviceOf(spec.key)) || models.knownDevice(spec);
+      const step = { kind: 'infer', model: spec.name, device };
+      const result = await models.guarded(step, () => mode.infer(element));
       if (!isCurrent()) {
         return;
       }
@@ -498,6 +510,10 @@
   }
 
   bindEvents();
+  const crashText = models.lastCrashMessage();
+  if (crashText) {
+    ui.toast(crashText, 'warn', CRASH_TOAST_MS);
+  }
   App.renderSourcesPanel(ui.$('#sources-body'));
   switchMode('detect');
   updateControls();

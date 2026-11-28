@@ -46,6 +46,8 @@
   const F16_DTYPES = Object.freeze(['fp16', 'q4f16']);
   /** 同時留在記憶體的模型數上限。 */
   const MAX_RESIDENT = 2;
+  /** 手機、平板與記憶體少的電腦：一次只留一個模型，切換模式時先釋放舊的再載入新的。 */
+  const CONSTRAINED_MAX_RESIDENT = 1;
   /**
    * CPU（WASM）模式下，同時留在記憶體的模型總下載量上限（MB）。
    * 所有模型共用同一塊 WebAssembly 記憶體（最多 4 GB）。實測：EVA-02-L（1.2 GB）還在記憶體時，
@@ -64,6 +66,8 @@
   const LOW_MEMORY_GB = 4;
   /** 行動裝置瀏覽器的 User-Agent 特徵（Android、iPhone、舊版 iPad 與其他標示 Mobile 的瀏覽器）。 */
   const MOBILE_UA = /Android|iPhone|iPad|iPod|Mobile/i;
+  /** iPhone、iPod 與舊版 iPad 的 User-Agent；iPhone 上的 Chrome（CriOS）、Firefox（FxiOS）也一樣帶 iPhone。 */
+  const APPLE_MOBILE_UA = /iPhone|iPad|iPod/;
 
   const deepFreeze = (value) => {
     if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -412,6 +416,19 @@
   }
 
   /**
+   * iPhone 與 iPad（不論 Safari 或 Chrome，iOS 上的瀏覽器底層都是 WebKit）。
+   * iOS 給每個分頁的記憶體比電腦少很多，超過就直接把分頁關掉重新載入，網頁收不到錯誤；
+   * 實測在 iPhone 的 Chrome 上用顯示卡（WebGPU）載入 fp32 模型後，按按鈕或開攝影機頁面就會重新載入。
+   * 所以這類裝置一律用 CPU：模型改用 8-bit／4-bit，檔案小很多（D-FINE 的 8-bit 準確率實測與 fp32 相同）。
+   * @param {{ userAgent?: string, maxTouchPoints?: number }} [env]
+   * @returns {boolean}
+   */
+  function isAppleMobile({ userAgent = '', maxTouchPoints = 0 } = {}) {
+    // iPadOS 的 Safari 預設偽裝成 Mac，只能靠觸控點數分辨
+    return APPLE_MOBILE_UA.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+  }
+
+  /**
    * 下載確認框的語氣：CPU 很慢的提醒，或資源有限的裝置選了最強版時，用警示色（'warn'）。
    * @param {{ cpuWarning: string, model: object, constrained: boolean }} state
    * @returns {'warn'|''}
@@ -438,11 +455,15 @@
    * 確認框裡給資源有限裝置的說明；一般電腦回傳空字串。
    * @param {object} model 這次要下載的模型
    * @param {boolean} constrained
+   * @param {{ bestAvailable?: boolean }} [options] bestAvailable：同一模式的最強版在這台裝置上能不能選（iPhone 上太大的不能選）
    * @returns {string}
    */
-  function deviceNoteText(model, constrained) {
+  function deviceNoteText(model, constrained, { bestAvailable = true } = {}) {
     if (!constrained) {
       return '';
+    }
+    if (model.tier === 'light' && !bestAvailable) {
+      return '這台裝置是手機或平板，所以用輕量版（這個模式的最強版在 iPhone／iPad 上記憶體不夠，不能選）。';
     }
     if (model.tier === 'light') {
       return '這台裝置看起來是手機、平板或記憶體較少的電腦，所以預設用輕量版；需要時可以在「模型」選單改用最強版。';
@@ -539,6 +560,25 @@
   }
 
   /**
+   * iPhone／iPad 一律用 CPU（見 isAppleMobile），CPU 版 400 MB 以上的最強版（例如 1.2 GB、2.2 GB）
+   * 一定超過 iOS 給分頁的記憶體，所以在選單裡設成不能選。輕量版是那個能力唯一的選擇，一律保留；
+   * 太大的輕量版（SigLIP 2 B/16 的多語言詞彙表讓 CPU 版也要 906 MB）在下載確認框另外警告（appleMobileWarningText）。
+   * @param {object} model
+   * @returns {boolean}
+   */
+  function isBlockedOnAppleMobile(model) {
+    return model.tier !== 'light' && isSlowOnCpu(model, 'wasm');
+  }
+
+  /** iPhone／iPad 上下載 400 MB 以上模型前的提醒（取代寫給電腦看的 cpuWarningText）。 */
+  function appleMobileWarningText() {
+    return (
+      '注意：iPhone／iPad 一律用 CPU 執行，這個模型很大，可能超過 iOS 給每個分頁的記憶體，' +
+      '載入或辨識時網頁可能會自己重新整理；第一次建立和每張影像也可能要好幾分鐘。'
+    );
+  }
+
+  /**
    * 狀態列上的 CPU 執行方式，例如「CPU · 背景執行 · 4 執行緒」。
    * @param {{ background: boolean, threads: number|null }} runtime
    * @returns {string}
@@ -573,13 +613,17 @@
 
   /**
    * 要載入 nextKey 時，哪些已載入的模型可以留著、哪些要先釋放。
-   * 保留順序依「最近使用」：最多 MAX_RESIDENT 個；在 CPU（WASM）上執行的模型總下載量另不得超過 WASM_BUDGET_MB。
+   * 保留順序依「最近使用」：最多 maxResident 個；在 CPU（WASM）上執行的模型總下載量另不得超過 WASM_BUDGET_MB。
    * @param {string[]} residentKeys 目前留在記憶體的模型，最近使用的在前
    * @param {string} nextKey 接下來要用的模型
    * @param {string | ((key: string) => string)} devices 每個模型的裝置；傳字串代表全部相同
+   * @param {number} [maxResident] 最多留幾個（含 nextKey）；手機用 CONSTRAINED_MAX_RESIDENT
    * @returns {{ keep: string[], evict: string[] }} keep 的第一個一定是 nextKey
    */
-  function evictionPlan(residentKeys, nextKey, devices) {
+  function evictionPlan(residentKeys, nextKey, devices, maxResident = MAX_RESIDENT) {
+    if (!Number.isInteger(maxResident) || maxResident < 1) {
+      throw new RangeError('同時留在記憶體的模型數上限必須是正整數');
+    }
     const deviceOf = typeof devices === 'function' ? devices : () => devices;
     const wasmMB = (key) => (normalizeDevice(deviceOf(key)) === 'wasm' ? downloadMB(findModel(key), 'wasm') : 0);
     const others = residentKeys.filter((k) => k !== nextKey);
@@ -590,7 +634,7 @@
     const initial = { keep: [nextKey], evict: [], usedMB: wasmMB(nextKey) };
     const plan = others.reduce((acc, key) => {
       const size = wasmMB(key);
-      const fits = acc.keep.length < MAX_RESIDENT && (size === 0 || acc.usedMB + size <= WASM_BUDGET_MB);
+      const fits = acc.keep.length < maxResident && (size === 0 || acc.usedMB + size <= WASM_BUDGET_MB);
       return fits
         ? { keep: [...acc.keep, key], evict: acc.evict, usedMB: acc.usedMB + size }
         : { keep: acc.keep, evict: [...acc.evict, key], usedMB: acc.usedMB };
@@ -601,6 +645,7 @@
   return Object.freeze({
     CONSENT_LIMIT_MB,
     MAX_RESIDENT,
+    CONSTRAINED_MAX_RESIDENT,
     WASM_BUDGET_MB,
     SLOW_ON_CPU_MB,
     EXCLUSIVE_MB,
@@ -614,6 +659,9 @@
     findCapability,
     modelsFor,
     isConstrainedDevice,
+    isAppleMobile,
+    isBlockedOnAppleMobile,
+    appleMobileWarningText,
     defaultModel,
     deviceNoteText,
     gateTone,

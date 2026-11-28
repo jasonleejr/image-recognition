@@ -12,14 +12,17 @@
  *    只能在主執行緒執行，確認框與狀態列會照實說明並建議改用 start.bat。
  *    執行緒數由 ONNX Runtime 決定：頁面有 cross-origin isolation（start.bat 會送出 COOP / COEP 標頭）時最多 4 個，否則只有 1 個。
  *  - 超過 catalog.CONSENT_LIMIT_MB 的模型，使用者按下「下載」之前不會下載。
- *  - 載入新模型「之前」先依 catalog.evictionPlan 釋放舊模型：最多留 2 個；CPU（WASM）模式下
+ *  - iPhone／iPad 一律用 CPU（iOS 給分頁的記憶體少，用顯示卡跑 fp32 模型會讓分頁被系統關掉重開）。
+ *  - 手機等資源有限的裝置啟用「上次跳掉」保護（crashguard）：載入與辨識前先記一筆，分頁被系統關掉後
+ *    下次開頁就改用 CPU，在 CPU 上也被關掉的話之後每次下載前先問。
+ *  - 載入新模型「之前」先依 catalog.evictionPlan 釋放舊模型：最多留 2 個（手機 1 個）；CPU（WASM）模式下
  *    所有模型共用最多 4 GB 的記憶體，大型模型一次只留一個。
  *    被釋放的模型仍在瀏覽器快取裡，下次切回來只需重新載入，不必重新下載。
  */
 (function (root) {
   'use strict';
 
-  const { catalog, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
+  const { catalog, crashguard, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
 
   const { RUNTIME } = catalog;
   const CONSENT_REQUIRED = 'CONSENT_REQUIRED';
@@ -40,14 +43,60 @@
     '顯示卡無法執行這個模型。改用 CPU 的話，這個頁面已經以顯示卡模式啟動，運算只能在主執行緒進行，' +
     '大型模型會讓畫面停住好幾分鐘，所以沒有自動改用。請改用輕量版。';
 
+  /**
+   * 這台裝置的情況，開頁時判斷一次（model-picker、main、hero 共用）：
+   *  - constrained：手機、平板或記憶體 4 GB 以下 → 每個分頁預設輕量版、一次只留一個模型、啟用「上次跳掉」保護。
+   *  - appleMobile：iPhone、iPad → 一律用 CPU（見 catalog.isAppleMobile）。
+   */
+  const deviceProfile = Object.freeze({
+    constrained: catalog.isConstrainedDevice({
+      uaMobile: navigator.userAgentData ? navigator.userAgentData.mobile : undefined,
+      userAgent: navigator.userAgent,
+      maxTouchPoints: navigator.maxTouchPoints,
+      deviceMemory: navigator.deviceMemory,
+    }),
+    appleMobile: catalog.isAppleMobile({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }),
+  });
+
+  /**
+   * 「上次跳掉」保護只在資源有限的裝置上啟用；瀏覽器封鎖儲存空間時就不保護。
+   * 「正在做什麼」放 sessionStorage（每個分頁各一份、重新載入後還在，不會把另一個分頁正在載入誤判成當機），
+   * 「之後怎麼做」的決定放 localStorage（整個網站共用，7 天後失效）。
+   * @param {'sessionStorage'|'localStorage'} name
+   */
+  function guardStorage(name) {
+    if (!deviceProfile.constrained) {
+      return null;
+    }
+    try {
+      return root[name] || null;
+    } catch (error) {
+      return null;
+    }
+  }
+  const pendingStorage = () => guardStorage('sessionStorage');
+  const policyStorage = () => guardStorage('localStorage');
+
+  // 上次是不是在載入模型或辨識到一半時被系統關掉？是的話這次改用更省記憶體的做法（見 crashguard）。
+  const startedAt = Date.now();
+  const lastCrash = crashguard.recover(pendingStorage(), startedAt);
+  const savedPolicy = crashguard.readPolicy(policyStorage(), startedAt);
+  const safety = lastCrash ? crashguard.nextPolicy(savedPolicy, lastCrash) : savedPolicy;
+  if (lastCrash) {
+    crashguard.writePolicy(policyStorage(), safety, startedAt);
+  }
+  /** 不用顯示卡：iPhone／iPad，或上次在顯示卡上被系統關掉過。 */
+  const cpuOnly = deviceProfile.appleMobile || safety.forceCpu;
+
   const cache = new Map();
   const approved = new Set();
   let resident = [];
   let libraryPromise = null;
   let gpuPromise = null;
   let progressListener = () => {};
+  let guardDepth = 0;
   /** 偵測完成前先假設顯示卡支援 shader-f16（Windows 上的 Chrome / Edge 多半如此），只用於顯示下載量。 */
-  let knownGpu = 'webgpu-f16';
+  let knownGpu = cpuOnly ? 'none' : 'webgpu-f16';
 
   class ConsentRequiredError extends Error {
     /** @param {object} spec @param {string} device */
@@ -117,7 +166,7 @@
 
   /** @returns {Promise<'none'|'webgpu'|'webgpu-f16'>} 顯示卡能力；模型各自用 catalog.deviceFor 決定裝置 */
   async function probeGpu() {
-    if (!root.navigator || !root.navigator.gpu) {
+    if (cpuOnly || !root.navigator || !root.navigator.gpu) {
       return 'none';
     }
     try {
@@ -354,6 +403,37 @@
     }
   }
 
+  /**
+   * 在 work 執行期間留下「正在做什麼」的紀錄，做完（不論成功或失敗）就清掉；
+   * 如果分頁在這期間被系統關掉，下次開頁時 crashguard.recover 會讀到它。
+   * 同時有好幾件事在做時（例如換模式時上一張還在辨識），全部做完才清。
+   * @template T
+   * @param {{ kind: 'load'|'infer', model: string, device: 'webgpu'|'wasm' }} step
+   * @param {() => Promise<T>} work
+   * @returns {Promise<T>}
+   */
+  async function guarded(step, work) {
+    const storage = pendingStorage();
+    guardDepth += 1;
+    crashguard.begin(storage, step, Date.now());
+    try {
+      return await work();
+    } finally {
+      guardDepth -= 1;
+      if (guardDepth === 0) {
+        crashguard.end(storage);
+      }
+    }
+  }
+
+  /** @returns {string | null} 上次被系統關掉的說明；這次開頁沒有偵測到就是 null */
+  function lastCrashMessage() {
+    return lastCrash ? crashguard.crashMessage(lastCrash, safety) : null;
+  }
+
+  // 使用者自己關掉分頁或離開頁面時，清掉做到一半的紀錄（系統強制關掉分頁時不會觸發），下次不會誤判
+  root.addEventListener('pagehide', () => crashguard.end(pendingStorage()));
+
   /** 標記為最近使用（放到最前面）。 */
   function touch(key) {
     resident = [key, ...resident.filter((k) => k !== key)];
@@ -362,7 +442,8 @@
   /** 載入 key 之前，先釋放放不下的模型，並等釋放完成，記憶體才騰得出來。 */
   async function evictFor(key, gpu) {
     const deviceOfKey = (k) => catalog.deviceFor(catalog.findModel(k), gpu);
-    const { keep, evict } = catalog.evictionPlan(resident, key, deviceOfKey);
+    const limit = deviceProfile.constrained ? catalog.CONSTRAINED_MAX_RESIDENT : catalog.MAX_RESIDENT;
+    const { keep, evict } = catalog.evictionPlan(resident, key, deviceOfKey, limit);
     resident = keep.filter((k) => k !== key);
     await Promise.all(
       evict.map(async (oldKey) => {
@@ -389,12 +470,13 @@
     const gpu = await initBackend();
     const device = catalog.deviceFor(spec, gpu);
     if (!cache.has(key)) {
-      if (catalog.needsConsent(spec, device) && !approved.has(key)) {
+      // 上次在 CPU 上也被系統關掉過（safety.askFirst）：連小模型也先問，讓使用者有機會先關掉其他分頁
+      if ((catalog.needsConsent(spec, device) || safety.askFirst) && !approved.has(key)) {
         throw new ConsentRequiredError(spec, device);
       }
       // 先放進 cache（同一個模型不會被重複建立），再「先釋放、後建立」
       const promise = evictFor(key, gpu)
-        .then(() => createWithFallback(spec, device))
+        .then(() => guarded({ kind: 'load', model: spec.name, device }, () => createWithFallback(spec, device)))
         .catch((error) => {
           cache.delete(key);
           resident = resident.filter((k) => k !== key);
@@ -598,6 +680,9 @@
 
   root.VisionApp = Object.assign({}, root.VisionApp, {
     models: Object.freeze({
+      deviceProfile,
+      guarded,
+      lastCrashMessage,
       initBackend,
       knownDevice,
       onProgress,

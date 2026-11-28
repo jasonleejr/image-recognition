@@ -320,6 +320,10 @@
     });
   }
 
+  // 手機等資源有限的裝置：拿掉毛玻璃、大光暈與大陰影（見各樣式檔的 .is-lite），省下繪圖記憶體
+  if (isConstrained()) {
+    document.documentElement.classList.add('is-lite');
+  }
   const canvas = document.getElementById('hero-field');
   if (canvas) {
     createField(canvas);
