@@ -12,7 +12,8 @@
  *    只能在主執行緒執行，確認框與狀態列會照實說明並建議改用 start.bat。
  *    執行緒數由 ONNX Runtime 決定：頁面有 cross-origin isolation（start.bat 會送出 COOP / COEP 標頭）時最多 4 個，否則只有 1 個。
  *  - 超過 catalog.CONSENT_LIMIT_MB 的模型，使用者按下「下載」之前不會下載。
- *  - iPhone／iPad 一律用 CPU（iOS 給分頁的記憶體少，用顯示卡跑 fp32 模型會讓分頁被系統關掉重開）。
+ *  - iPhone／iPad 只有物件偵測的手機版 D-FINE-S 能用顯示卡，其他模型一律用 CPU
+ *    （iOS 給分頁的記憶體少，用顯示卡跑較大的 fp32 模型會讓分頁被系統關掉重開）。
  *  - 手機等資源有限的裝置啟用「上次跳掉」保護（crashguard）：載入與辨識前先記一筆，分頁被系統關掉後
  *    下次開頁就改用 CPU，在 CPU 上也被關掉的話之後每次下載前先問。
  *  - 載入新模型「之前」先依 catalog.evictionPlan 釋放舊模型：最多留 2 個（手機 1 個）；CPU（WASM）模式下
@@ -22,7 +23,7 @@
 (function (root) {
   'use strict';
 
-  const { catalog, crashguard, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
+  const { catalog, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
 
   const { RUNTIME } = catalog;
   const CONSENT_REQUIRED = 'CONSENT_REQUIRED';
@@ -43,50 +44,57 @@
     '顯示卡無法執行這個模型。改用 CPU 的話，這個頁面已經以顯示卡模式啟動，運算只能在主執行緒進行，' +
     '大型模型會讓畫面停住好幾分鐘，所以沒有自動改用。請改用輕量版。';
 
+  // 這台裝置的狀況與「上次跳掉」保護在 device-guard.js（開頁時判斷一次）
+  const {
+    constrained: constrainedDevice,
+    appleMobile: appleMobileDevice,
+    safety,
+    guarded,
+    markIdle,
+    lastCrashMessage,
+  } = root.VisionApp.deviceGuard;
+  /**
+   * 主執行緒的 ONNX Runtime 不用顯示卡：iPhone／iPad（這樣才能開背景執行，其他模式在 CPU 上算時畫面不會停住；
+   * ONNX Runtime 的背景執行只支援 CPU），或上次在顯示卡上被系統關掉過。
+   */
+  const cpuOnly = appleMobileDevice || safety.forceCpu;
+
+  /**
+   * 手機、平板的物件偵測在專用的背景執行緒（detect-worker.js）裡執行，在那裡可以用顯示卡，
+   * 主執行緒只負責畫攝影機畫面。需要 module Worker、OffscreenCanvas 與 createImageBitmap；直接開 index.html 時不能用。
+   */
+  const detectWorkerReady =
+    constrainedDevice &&
+    typeof root.Worker === 'function' &&
+    typeof root.OffscreenCanvas === 'function' &&
+    typeof root.createImageBitmap === 'function' &&
+    Boolean(root.location) &&
+    root.location.protocol !== 'file:';
+  /** 背景執行緒可以試著用顯示卡：瀏覽器有 WebGPU，而且沒有在顯示卡上被系統關掉過（實際能不能用由執行緒自己確認）。 */
+  const workerGpuAllowed = Boolean(navigator.gpu) && !safety.forceCpu;
+
   /**
    * 這台裝置的情況，開頁時判斷一次（model-picker、main、hero 共用）：
    *  - constrained：手機、平板或記憶體 4 GB 以下 → 每個分頁預設輕量版、一次只留一個模型、啟用「上次跳掉」保護。
-   *  - appleMobile：iPhone、iPad → 一律用 CPU（見 catalog.isAppleMobile）。
+   *  - appleMobile：iPhone、iPad → 只有給顯示卡用的手機版（D-FINE-S）能用顯示卡（在背景執行緒裡），其他模型一律用 CPU。
+   *  - mobileGpu：iPhone／iPad 的物件偵測可以在背景執行緒用顯示卡 → 預設 D-FINE-S，否則預設計算量最小的 D-FINE-N。
    */
   const deviceProfile = Object.freeze({
-    constrained: catalog.isConstrainedDevice({
-      uaMobile: navigator.userAgentData ? navigator.userAgentData.mobile : undefined,
-      userAgent: navigator.userAgent,
-      maxTouchPoints: navigator.maxTouchPoints,
-      deviceMemory: navigator.deviceMemory,
-    }),
-    appleMobile: catalog.isAppleMobile({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }),
+    constrained: constrainedDevice,
+    appleMobile: appleMobileDevice,
+    mobileGpu: appleMobileDevice && detectWorkerReady && workerGpuAllowed,
   });
 
-  /**
-   * 「上次跳掉」保護只在資源有限的裝置上啟用；瀏覽器封鎖儲存空間時就不保護。
-   * 「正在做什麼」放 sessionStorage（每個分頁各一份、重新載入後還在，不會把另一個分頁正在載入誤判成當機），
-   * 「之後怎麼做」的決定放 localStorage（整個網站共用，7 天後失效）。
-   * @param {'sessionStorage'|'localStorage'} name
-   */
-  function guardStorage(name) {
-    if (!deviceProfile.constrained) {
-      return null;
-    }
-    try {
-      return root[name] || null;
-    } catch (error) {
-      return null;
-    }
+  /** @param {object} spec @returns {boolean} 這個模型在專用的背景執行緒裡執行 */
+  function usesDetectWorker(spec) {
+    return detectWorkerReady && catalog.findCapability(spec.capability).task === 'detr';
   }
-  const pendingStorage = () => guardStorage('sessionStorage');
-  const policyStorage = () => guardStorage('localStorage');
 
-  // 上次是不是在載入模型或辨識到一半時被系統關掉？是的話這次改用更省記憶體的做法（見 crashguard）。
-  const startedAt = Date.now();
-  const lastCrash = crashguard.recover(pendingStorage(), startedAt);
-  const savedPolicy = crashguard.readPolicy(policyStorage(), startedAt);
-  const safety = lastCrash ? crashguard.nextPolicy(savedPolicy, lastCrash) : savedPolicy;
-  if (lastCrash) {
-    crashguard.writePolicy(policyStorage(), safety, startedAt);
+  /** 這個模型在這台裝置上用哪個裝置（iPhone／iPad 另有限制，見 catalog.deviceFor）。 */
+  function deviceForSpec(spec, gpu) {
+    const effectiveGpu = usesDetectWorker(spec) ? (workerGpuAllowed ? 'webgpu' : 'none') : gpu;
+    return catalog.deviceFor(spec, effectiveGpu, { appleMobile: deviceProfile.appleMobile });
   }
-  /** 不用顯示卡：iPhone／iPad，或上次在顯示卡上被系統關掉過。 */
-  const cpuOnly = deviceProfile.appleMobile || safety.forceCpu;
 
   const cache = new Map();
   const approved = new Set();
@@ -94,7 +102,8 @@
   let libraryPromise = null;
   let gpuPromise = null;
   let progressListener = () => {};
-  let guardDepth = 0;
+  /** library() 驗證過的程式檔 blob 網址，給物件偵測的背景執行緒用。 */
+  let verifiedUrls = null;
   /** 偵測完成前先假設顯示卡支援 shader-f16（Windows 上的 Chrome / Edge 多半如此），只用於顯示下載量。 */
   let knownGpu = cpuOnly ? 'none' : 'webgpu-f16';
 
@@ -142,8 +151,12 @@
    */
   function library() {
     if (!libraryPromise) {
+      let libraryUrl = '';
       libraryPromise = verifiedBlobUrl(RUNTIME.library)
-        .then((url) => import(url))
+        .then((url) => {
+          libraryUrl = url;
+          return import(url);
+        })
         .then(async (hf) => {
           const wasm = hf.env.backends.onnx.wasm;
           const version = hf.env.backends.onnx.versions && hf.env.backends.onnx.versions.web;
@@ -152,6 +165,8 @@
           }
           const [mjs, binary] = await Promise.all([verifiedBlobUrl(RUNTIME.ortFactory), verifiedBlobUrl(RUNTIME.ortWasm)]);
           wasm.wasmPaths = { mjs, wasm: binary };
+          // 物件偵測的背景執行緒（detect-worker.js）用同一份驗證過的內容
+          verifiedUrls = Object.freeze({ library: libraryUrl, wasmPaths: Object.freeze({ mjs, wasm: binary }) });
           hf.env.allowLocalModels = false;
           hf.env.useBrowserCache = true;
           return hf;
@@ -252,7 +267,7 @@
 
   /** @param {object} spec @returns {'webgpu'|'wasm'} 這個模型在這台電腦上會用的裝置（偵測完成前是預估） */
   function knownDevice(spec) {
-    return catalog.deviceFor(spec, knownGpu);
+    return deviceForSpec(spec, knownGpu);
   }
 
   /** @param {(info: { key: string, name: string, percent: number }) => void} listener */
@@ -386,6 +401,29 @@
    */
   async function createWithFallback(spec, device) {
     const hf = await library();
+    if (usesDetectWorker(spec)) {
+      try {
+        return await root.VisionApp.detectClient.create({
+          spec,
+          device,
+          urls: verifiedUrls,
+          ortVersion: RUNTIME.ortVersion,
+          onProgress: (percent) => progressListener({ key: spec.key, name: spec.name, percent }),
+          // 背景執行緒出錯或被系統停掉：從快取拿掉，下次辨識時重新建立
+          onDead: () => forget(spec.key),
+        });
+      } catch (workerError) {
+        // 背景執行緒起不來或模型建立失敗：改回主執行緒（iPhone 上主執行緒是 CPU 背景執行，畫面一樣不會停住），
+        // 原因記在 fallbackReason，狀態列會註明
+        const fallbackDevice = catalog.deviceFor(spec, knownGpu, { appleMobile: deviceProfile.appleMobile });
+        try {
+          const created = await create(hf, spec, fallbackDevice);
+          return { ...created, device: fallbackDevice, fallbackReason: errorDetail(workerError) || '原因不明' };
+        } catch (error) {
+          throw loadFailure('模型初始化失敗', error);
+        }
+      }
+    }
     try {
       return { ...(await create(hf, spec, device)), device };
     } catch (gpuError) {
@@ -403,36 +441,16 @@
     }
   }
 
-  /**
-   * 在 work 執行期間留下「正在做什麼」的紀錄，做完（不論成功或失敗）就清掉；
-   * 如果分頁在這期間被系統關掉，下次開頁時 crashguard.recover 會讀到它。
-   * 同時有好幾件事在做時（例如換模式時上一張還在辨識），全部做完才清。
-   * @template T
-   * @param {{ kind: 'load'|'infer', model: string, device: 'webgpu'|'wasm' }} step
-   * @param {() => Promise<T>} work
-   * @returns {Promise<T>}
-   */
-  async function guarded(step, work) {
-    const storage = pendingStorage();
-    guardDepth += 1;
-    crashguard.begin(storage, step, Date.now());
-    try {
-      return await work();
-    } finally {
-      guardDepth -= 1;
-      if (guardDepth === 0) {
-        crashguard.end(storage);
-      }
-    }
+  /** 背景執行緒已經不能用：從快取與「留在記憶體」的清單拿掉，下次需要時重新建立。 */
+  function forget(key) {
+    cache.delete(key);
+    resident = resident.filter((k) => k !== key);
   }
 
-  /** @returns {string | null} 上次被系統關掉的說明；這次開頁沒有偵測到就是 null */
-  function lastCrashMessage() {
-    return lastCrash ? crashguard.crashMessage(lastCrash, safety) : null;
+  /** @param {unknown} error @returns {boolean} 只是模型被釋放（例如換了模型），不是真的出錯 */
+  function isReleasedError(error) {
+    return root.VisionApp.detectClient.isReleasedError(error);
   }
-
-  // 使用者自己關掉分頁或離開頁面時，清掉做到一半的紀錄（系統強制關掉分頁時不會觸發），下次不會誤判
-  root.addEventListener('pagehide', () => crashguard.end(pendingStorage()));
 
   /** 標記為最近使用（放到最前面）。 */
   function touch(key) {
@@ -441,7 +459,7 @@
 
   /** 載入 key 之前，先釋放放不下的模型，並等釋放完成，記憶體才騰得出來。 */
   async function evictFor(key, gpu) {
-    const deviceOfKey = (k) => catalog.deviceFor(catalog.findModel(k), gpu);
+    const deviceOfKey = (k) => deviceForSpec(catalog.findModel(k), gpu);
     const limit = deviceProfile.constrained ? catalog.CONSTRAINED_MAX_RESIDENT : catalog.MAX_RESIDENT;
     const { keep, evict } = catalog.evictionPlan(resident, key, deviceOfKey, limit);
     resident = keep.filter((k) => k !== key);
@@ -468,7 +486,7 @@
   async function load(key) {
     const spec = catalog.findModel(key);
     const gpu = await initBackend();
-    const device = catalog.deviceFor(spec, gpu);
+    const device = deviceForSpec(spec, gpu);
     if (!cache.has(key)) {
       // 上次在 CPU 上也被系統關掉過（safety.askFirst）：連小模型也先問，讓使用者有機會先關掉其他分頁
       if ((catalog.needsConsent(spec, device) || safety.askFirst) && !approved.has(key)) {
@@ -537,22 +555,23 @@
    * @returns {Promise<{ class: string, score: number, bbox: number[] }[]>} 與舊版 COCO-SSD 相同的格式
    */
   async function detect(key, source, { maxBoxes, minScore }) {
-    const { processor, model } = await load(key);
-    const image = await toRawImage(source);
-    const output = await model(await processor(image));
-    const [, numQueries, numClasses] = output.logits.dims;
+    const loaded = await load(key);
+    const { width, height } = sourceSize(source);
+    const frame = root.VisionApp.detectClient.squareFrame(source, { width, height }, { readBack: !detectWorkerReady });
+    let output;
+    if (loaded.worker) {
+      output = await loaded.run(await createImageBitmap(frame));
+    } else {
+      const hf = await library();
+      const result = await loaded.model(await loaded.processor(hf.RawImage.fromCanvas(frame)));
+      output = { logits: result.logits.data, boxes: result.pred_boxes.data, dims: result.logits.dims };
+    }
+    const id2label = loaded.worker ? loaded.id2label : loaded.model.config.id2label;
+    const [, numQueries, numClasses] = output.dims;
+    // D-FINE 的框是相對於輸入影像的比例（0～1）；輸入是把原圖拉伸成 640×640，所以直接乘上原圖寬高就是原圖座標
     return detr
-      .decode({
-        logits: output.logits.data,
-        boxes: output.pred_boxes.data,
-        numQueries,
-        numClasses,
-        width: image.width,
-        height: image.height,
-        maxResults: maxBoxes,
-        minScore,
-      })
-      .map((d) => ({ class: labels.canonicalLabel(model.config.id2label[d.classIndex]), score: d.score, bbox: d.bbox }));
+      .decode({ logits: output.logits, boxes: output.boxes, numQueries, numClasses, width, height, maxResults: maxBoxes, minScore })
+      .map((d) => ({ class: labels.canonicalLabel(id2label[d.classIndex]), score: d.score, bbox: d.bbox }));
   }
 
   /** @param {import('../core/prompts').LabelPrompt[]} targets 只會使用有英文的類別 */
@@ -661,6 +680,18 @@
     return entry ? (await entry).device : null;
   }
 
+  /** @returns {Promise<boolean>} 這個模型在專用的背景執行緒裡執行（狀態列顯示用） */
+  async function inWorker(key) {
+    const entry = cache.get(key);
+    return entry ? Boolean((await entry).worker) : false;
+  }
+
+  /** @returns {Promise<string>} 本來要在背景執行緒執行、卻改回主執行緒的原因；沒有就是空字串 */
+  async function fallbackReason(key) {
+    const entry = cache.get(key);
+    return entry ? (await entry).fallbackReason || '' : '';
+  }
+
   /**
    * CPU 執行環境的實際狀態，給狀態列與確認框顯示。threads 在第一個模型建立後才由 ONNX Runtime 決定。
    * 需在 initBackend() 完成後呼叫，background 才是最後的設定。
@@ -690,6 +721,10 @@
       load,
       isConsentError,
       deviceOf,
+      inWorker,
+      fallbackReason,
+      isReleasedError,
+      markIdle,
       cpuRuntime,
       detect,
       findObjects,

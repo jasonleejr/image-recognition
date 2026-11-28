@@ -4,11 +4,29 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const catalog = require('../js/core/catalog');
 
-test('每一項能力都恰好有一個預設（最強）模型與一個輕量模型', () => {
+test('每一項能力都恰好有一個預設（最強）模型與一個輕量模型；只有物件偵測另有兩個手機版', () => {
   catalog.CAPABILITIES.forEach((cap) => {
-    const tiers = catalog.modelsFor(cap.id).map((m) => m.tier).sort();
-    assert.deepEqual(tiers, ['best', 'light'], cap.id);
+    const tiers = catalog.modelsFor(cap.id).map((m) => m.tier);
+    assert.equal(tiers.filter((t) => t === 'best').length, 1, cap.id);
+    assert.equal(tiers.filter((t) => t === 'light').length, 1, cap.id);
+    const mobile = catalog.modelsFor(cap.id).filter((m) => m.tier === 'mobile');
+    if (cap.id === 'detect') {
+      assert.deepEqual(mobile.map((m) => m.mobileDevice).sort(), ['wasm', 'webgpu']);
+    } else {
+      assert.equal(mobile.length, 0, cap.id);
+    }
   });
+});
+
+test('手機版比輕量版更小：下載量較少，公開分數也較低（照實標示準確率的代價）', () => {
+  const light = catalog.modelsFor('detect').find((m) => m.tier === 'light');
+  catalog.modelsFor('detect')
+    .filter((m) => m.tier === 'mobile')
+    .forEach((m) => {
+      ['webgpu', 'wasm'].forEach((device) => assert.ok(catalog.downloadMB(m, device) < catalog.downloadMB(light, device), `${m.key} ${device}`));
+      assert.equal(m.score.metric, light.score.metric);
+      assert.ok(m.score.value < light.score.value, m.key);
+    });
 });
 
 test('預設模型的公開分數不低於同能力的輕量模型', () => {
@@ -388,4 +406,34 @@ test('deviceNoteText：最強版在這台裝置上不能選時，不叫使用者
   assert.doesNotMatch(blocked, /改用最強版/);
   assert.match(blocked, /輕量版/);
   assert.match(blocked, /記憶體不夠/);
+});
+
+test('defaultModel：iPhone／iPad 的物件偵測有顯示卡時用 D-FINE-S，只用 CPU 時用 D-FINE-N；其他模式仍是輕量版', () => {
+  assert.equal(catalog.defaultModel('detect', { constrained: true, appleMobile: true, mobileGpu: true }).key, 'dfine-s-obj2coco');
+  assert.equal(catalog.defaultModel('detect', { constrained: true, appleMobile: true, mobileGpu: false }).key, 'dfine-n-coco');
+  ['find', 'classify', 'describe', 'custom'].forEach((cap) => {
+    assert.equal(catalog.defaultModel(cap, { constrained: true, appleMobile: true, mobileGpu: true }).tier, 'light', cap);
+  });
+  // Android 等其他手機不變
+  assert.equal(catalog.defaultModel('detect', { constrained: true }).tier, 'light');
+});
+
+test('deviceFor：iPhone／iPad 上只有標明給顯示卡用的手機版能用顯示卡，其他模型一律用 CPU', () => {
+  const small = catalog.findModel('dfine-s-obj2coco');
+  const tiny = catalog.findModel('dfine-n-coco');
+  const light = catalog.findModel('dfine-m-obj2coco');
+  assert.equal(catalog.deviceFor(small, 'webgpu-f16', { appleMobile: true }), 'webgpu');
+  assert.equal(catalog.deviceFor(small, 'none', { appleMobile: true }), 'wasm');
+  assert.equal(catalog.deviceFor(tiny, 'webgpu-f16', { appleMobile: true }), 'wasm');
+  assert.equal(catalog.deviceFor(light, 'webgpu-f16', { appleMobile: true }), 'wasm');
+  // 電腦不受影響
+  assert.equal(catalog.deviceFor(light, 'webgpu-f16'), 'webgpu');
+  assert.equal(catalog.deviceFor(tiny, 'webgpu-f16'), 'webgpu');
+});
+
+test('手機版：iPhone 上不會被擋，確認框說明這是手機版', () => {
+  const small = catalog.findModel('dfine-s-obj2coco');
+  assert.equal(catalog.isBlockedOnAppleMobile(small), false);
+  assert.match(catalog.deviceNoteText(small, true), /手機版/);
+  assert.equal(catalog.gateTone({ cpuWarning: '', model: small, constrained: true }), '');
 });

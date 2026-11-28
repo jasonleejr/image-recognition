@@ -8,7 +8,7 @@
   const { catalog } = root.VisionCore;
   const { ui } = root.VisionApp;
 
-  const TIER_TEXT = Object.freeze({ best: '最強', light: '輕量' });
+  const TIER_TEXT = Object.freeze({ best: '最強', light: '輕量', mobile: '手機' });
 
   /**
    * 開啟頁面時判斷一次（在 models.js）：手機、平板或記憶體 4 GB 以下的裝置，每個分頁預設用輕量版
@@ -35,7 +35,11 @@
         return option;
       }),
     );
-    nodes.select.value = catalog.defaultModel(capability, { constrained: deviceProfile.constrained }).key;
+    nodes.select.value = catalog.defaultModel(capability, {
+      constrained: deviceProfile.constrained,
+      appleMobile: deviceProfile.appleMobile,
+      mobileGpu: deviceProfile.mobileGpu,
+    }).key;
 
     function current() {
       return catalog.findModel(nodes.select.value);

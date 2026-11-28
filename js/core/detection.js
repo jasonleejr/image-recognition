@@ -92,6 +92,70 @@
     return `${Math.round(safe * 100)}%`;
   }
 
+  /** 兩個框重疊至少這麼多（IoU），才當成同一個物體。 */
+  const GLIDE_MATCH_IOU = 0.2;
+
+  /**
+   * 兩個 [x, y, w, h] 框的 IoU（交集面積 ÷ 聯集面積）。
+   * @param {number[]} a
+   * @param {number[]} b
+   * @returns {number} 0～1
+   */
+  function boxIou([ax, ay, aw, ah], [bx, by, bw, bh]) {
+    const overlapW = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx));
+    const overlapH = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
+    const overlap = overlapW * overlapH;
+    const union = aw * ah + bw * bh - overlap;
+    return union > 0 ? overlap / union : 0;
+  }
+
+  /** 舊框與新框配對：同類別、重疊夠多的先配，IoU 高的優先，每個框最多配一次。 @returns {Map<number, number>} 新框索引 → 舊框索引 */
+  function matchBoxes(from, to) {
+    const pairs = [];
+    to.forEach((next, i) => {
+      from.forEach((prev, j) => {
+        const overlap = next.class === prev.class ? boxIou(prev.bbox, next.bbox) : 0;
+        if (overlap >= GLIDE_MATCH_IOU) {
+          pairs.push({ i, j, overlap });
+        }
+      });
+    });
+    pairs.sort((p, q) => q.overlap - p.overlap);
+    const usedFrom = new Set();
+    const matches = new Map();
+    pairs.forEach(({ i, j }) => {
+      if (!matches.has(i) && !usedFrom.has(j)) {
+        matches.set(i, j);
+        usedFrom.add(j);
+      }
+    });
+    return matches;
+  }
+
+  /**
+   * 攝影機畫面上，讓框從上一次的位置平滑地滑到這一次的位置，而不是每辨識完一次就跳過去。
+   * 同類別而且重疊的框視為同一個物體；新出現的框直接出現，消失的框直接拿掉。
+   * @param {{ class: string, score: number, bbox: number[] }[]} from 目前畫在畫面上的框
+   * @param {{ class: string, score: number, bbox: number[] }[]} to 最新的辨識結果
+   * @param {number} t 0～1：滑了多少（超出範圍會夾住）；用先快後慢的曲線
+   * @returns {ReadonlyArray<{ class: string, score: number, bbox: number[] }>}
+   */
+  function glideDetections(from, to, t) {
+    const clamped = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 1;
+    const eased = 1 - (1 - clamped) ** 3;
+    const matches = matchBoxes(from, to);
+    return Object.freeze(
+      to.map((next, i) => {
+        if (!matches.has(i)) {
+          return Object.freeze({ ...next });
+        }
+        const prev = from[matches.get(i)];
+        const bbox = next.bbox.map((value, k) => prev.bbox[k] + (value - prev.bbox[k]) * eased);
+        return Object.freeze({ ...next, bbox });
+      }),
+    );
+  }
+
   return Object.freeze({
     filterDetections,
     countByClass,
@@ -99,6 +163,8 @@
     mirrorBox,
     colorForLabel,
     formatPercent,
+    boxIou,
+    glideDetections,
     EMPTY_SUMMARY,
   });
 });

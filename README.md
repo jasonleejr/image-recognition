@@ -46,17 +46,33 @@ v2.0 把所有模型換成「目前能在瀏覽器執行、而且實際執行的
 這類裝置另外還會：
 
 - **一次只留一個模型**：切換模式時先釋放上一個模型，再載入新的（電腦上最多留兩個）。
-- **iPhone 與 iPad 一律用 CPU**：iOS 上的瀏覽器（Safari、Chrome 都一樣是 WebKit）給每個分頁的記憶體比電腦少很多，
-  超過時系統會直接把分頁關掉重新載入，網頁收不到任何錯誤。實測在 iPhone 的 Chrome 用顯示卡載入 fp32 模型後，
-  按按鈕或開攝影機頁面就會自己重新整理。改用 CPU 後模型換成 8-bit／4-bit，檔案小很多
-  （物件偵測的 8-bit 準確率實測與 fp32 相同，見上方「精度實測」），代價是辨識比較慢。判斷在 `catalog.isAppleMobile`。
+- **iPhone 與 iPad 的物件偵測改用手機版，在專用的背景執行緒裡執行**：iOS 上的瀏覽器（Safari、Chrome 都一樣是 WebKit）
+  給每個分頁的記憶體比電腦少很多，超過時系統會直接把分頁關掉重新載入，網頁收不到任何錯誤。
+  實體 iPhone（Chrome）的經過：用顯示卡載入 D-FINE-M（fp32，79 MB）後，按按鈕或開攝影機頁面就會自己重新整理；
+  改用 CPU 後不再跳掉，但每張約 5 秒，而且攝影機畫面本身也會卡。所以現在手機上的物件偵測：
+  - **在專用的背景執行緒裡執行**（`js/app/detect-worker.js`）：主執行緒只負責畫攝影機畫面。
+    ONNX Runtime 自己的背景執行只支援 CPU，所以另外開這個執行緒，在裡面可以用顯示卡；
+    函式庫沿用主執行緒依 SRI 驗證過的 blob 網址，不會另外下載未驗證的程式。
+  - 能用顯示卡時用 **D-FINE-S**（fp32 42 MB，計算量約 D-FINE-M 的一半，COCO AP 50.7）；
+    只能用 CPU、或在顯示卡上被系統關掉過時用 **D-FINE-N**（8-bit 5 MB，計算量約 D-FINE-M 的八分之一，COCO AP 42.8）。
+  - 載入時先暖機（用空白影像跑一次），顯示卡第一次執行要編譯好幾秒的時間在「載入中」就先花掉，打開攝影機第一張就出結果。
+  - 影像直接縮成模型要的 640×640 再交出去（D-FINE 的前處理本來就這樣縮）；攝影機畫面上的框會在 150 毫秒內滑到新位置，
+    不是每辨識完一次就跳過去；兩次辨識之間留 80 毫秒讓畫面更新；手機上的畫布最長邊 960。
+
+  準確率的代價照實標在分數上（D-FINE-M 是 55.1）；需要更準時可以在「模型」選單改用輕量版。兩個手機版的分數取自官方 GitHub，
+  8-bit 版沒有在本系統的 COCO 照片上實測（D-FINE-X 與 D-FINE-M 的 8-bit 實測與 fp32 相同）。
+  在開發用電腦上用 Chrome 模擬 iPhone 量到的數字（Intel 第 9 代內建顯示卡，比 iPhone 的弱）：
+  D-FINE-N 在背景執行緒用 CPU 每張約 0.4 秒，同時畫面維持 60 fps、最長一格 17 毫秒；
+  D-FINE-S 在背景執行緒用顯示卡每張約 0.5 秒，打開攝影機後 0.87 秒出第一個結果（暖機前要十幾秒）。
+  其他模式在 iPhone／iPad 一律用 CPU 背景執行，CPU 版 400 MB 以上的最強版不能選。
+  判斷在 `catalog.isAppleMobile`、`catalog.deviceFor`、`catalog.defaultModel`。
 - **「上次跳掉」保護**（`js/core/crashguard.js`）：載入模型或辨識之前先在 localStorage 記一筆「正在做什麼」，做完就清掉。
   如果分頁在這期間被系統關掉，下次開頁會讀到這筆紀錄：在顯示卡上當掉的話之後改用 CPU，在 CPU 上也當掉的話
   之後每次下載模型前都先問，並在畫面上說明上次是在哪個模型、哪一步被關掉的。使用者自己關掉分頁時會清掉紀錄，不會誤判。
 - 拿掉毛玻璃、大光暈與大陰影這些吃繪圖記憶體的效果（`.is-lite`）。
 
 已驗證：在 Chromium 的手機模擬（Android、375×812）與平板模擬（768×1024）裡，版面正常，物件偵測輕量版可以正確辨識。
-iPhone 的 Chrome 實測發現上面說的分頁重新載入問題，已改為用 CPU，**修正後還要再用實體 iPhone 確認**。
+實體 iPhone（Chrome）：原本會自己重新整理；改用 CPU 後不再跳掉，但攝影機的框框更新太慢。改用手機版 D-FINE-S／D-FINE-N 後的速度與穩定度，**還要再用實體 iPhone 確認**（電腦上用 Chrome 模擬 iPhone 確認過：預設選對模型、顯示卡被關掉後自動改用 D-FINE-N）。
 另外，相機與顯示卡加速只能在 `https://` 或 `localhost` 的網址使用，
 用區域網路的 `http://192.168.x.x` 從手機開啟時，只能上傳照片、只能用 CPU。
 
@@ -65,6 +81,7 @@ iPhone 的 Chrome 實測發現上面說的分頁重新載入問題，已改為�
 | 模型 | 有 WebGPU | 只有 CPU |
 |------|-----------|----------|
 | D-FINE-X / D-FINE-M | 251 MB / 79 MB（fp32） | 65 MB / 21 MB（8-bit） |
+| D-FINE-S / D-FINE-N（iPhone／iPad 的手機版） | 42 MB / 15 MB（fp32） | 11 MB / 5 MB（8-bit） |
 | OWLv2 L/14 / B/16 | 870 MB / 307 MB（fp16） | 453 MB / 163 MB（8-bit） |
 | EVA-02-L/14 / ConvNeXt V2-L | 1.2 GB（fp32）/ 156 MB（4-bit） | 同左 |
 | SigLIP 2 g/16 / B/16 | 2.2 GB / 628 MB（影像 4-bit、文字 fp16） | 2.2 GB / 906 MB（影像、文字都是 4-bit） |
@@ -234,6 +251,8 @@ js/app/                 DOM 與模型整合
   mode-detect.js  mode-find.js  mode-classify.js  mode-describe.js  mode-custom.js
   sources-panel.js        「模型與資料來源」表格
   hero.js                 開頭的辨識掃描場動畫（畫面捲走或要求減少動態時停止）與模式捷徑
+  detect-worker.js        手機、平板的物件偵測專用背景執行緒（可用顯示卡）
+  detect-client.js        主執行緒這一側：建立背景執行緒、把 640×640 影像交給它
   ui.js  source.js  stage.js  history-panel.js  main.js
 tests/                  js/core 的單元測試（npm test）
 serve.py                start.bat 用的本機伺服器（多送 COOP / COEP 標頭）
@@ -286,7 +305,8 @@ ONNX Runtime Web 固定在一個開發版（`js/core/catalog.js` 的 `RUNTIME.or
 
 | 模型 | 授權 | 注意 |
 |------|------|------|
-| D-FINE-X、D-FINE-M | Apache-2.0 | 以 Objects365 預訓練，另受該資料集條款約束；商用前請確認 |
+| D-FINE-X、D-FINE-M、D-FINE-S | Apache-2.0 | 以 Objects365 預訓練，另受該資料集條款約束；商用前請確認 |
+| D-FINE-N | Apache-2.0 | 只用 COCO 訓練 |
 | OWLv2 L/14、B/16 | Apache-2.0 | |
 | EVA-02-L/14 | MIT（timm 權重） | ONNX 檔由第三方匯出 |
 | ConvNeXt V2-L（03 的輕量版） | CC-BY-NC 4.0 | **僅限非商業用途** |

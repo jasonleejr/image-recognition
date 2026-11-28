@@ -17,6 +17,8 @@
   const FLASH_MS = 250;
   /** 「上次跳掉」的說明比較長，顯示久一點。 */
   const CRASH_TOAST_MS = 12000;
+  /** 手機上兩次攝影機辨識之間至少隔多久（毫秒）。 */
+  const CAMERA_GAP_MS = 80;
   const GPU_NAME = 'GPU（WebGPU）';
 
   const dom = Object.freeze({
@@ -43,7 +45,7 @@
   });
 
   const source = App.createSource(dom.video, { onCameraLost: handleCameraLost });
-  const stage = App.createStage(dom.canvas);
+  const stage = App.createStage(dom.canvas, { constrained: App.deviceProfile.constrained });
   const historyPanel = App.createHistoryPanel();
 
   let app = Object.freeze({
@@ -56,6 +58,7 @@
     result: null,
     resultMode: null,
     sourceVersion: 0,
+    nextRunAt: 0,
     fps: metrics.createFpsMeter(),
     lastError: Object.freeze({ message: '', time: 0 }),
   });
@@ -142,6 +145,18 @@
     dom.gate.hidden = true;
   }
 
+  /** 狀態列的「在哪裡執行」：顯示卡或 CPU，以及是不是在背景執行。 */
+  async function backendText(key, device) {
+    const inWorker = await models.inWorker(key);
+    if (inWorker) {
+      return device === 'webgpu' ? `${GPU_NAME} · 背景執行` : 'CPU · 背景執行';
+    }
+    const base = device === 'webgpu' ? GPU_NAME : catalog.cpuRuntimeText(await models.cpuRuntime());
+    // 本來要在背景執行緒、卻改回主執行緒時照實說明（畫面可能比較不順）
+    const reason = await models.fallbackReason(key);
+    return reason ? `${base} · 背景執行緒無法啟動${reason}` : base;
+  }
+
   async function loadModeModel(mode) {
     hideGate();
     ui.setStatus(mode.loadingText, 'busy');
@@ -150,7 +165,7 @@
       await mode.ensureReady();
       if (mode.id === app.modeId) {
         const device = await models.deviceOf(mode.picker.key());
-        const backend = device === 'webgpu' ? GPU_NAME : catalog.cpuRuntimeText(await models.cpuRuntime());
+        const backend = await backendText(mode.picker.key(), device);
         ui.setStatus(`${mode.title}就緒 · ${mode.picker.current().name} · ${backend}`, 'ready');
         Object.values(modes).forEach((m) => m.picker.refresh());
         requestRerun();
@@ -194,6 +209,7 @@
     if (source.kind() === 'camera') {
       if (paused) {
         dom.video.pause();
+        models.markIdle();
       } else {
         dom.video.play().catch(notifyError);
       }
@@ -214,6 +230,7 @@
     });
     currentMode().reset();
     updateControls();
+    models.markIdle();
   }
 
   function redraw() {
@@ -221,7 +238,8 @@
     stage.drawFrame(source.element());
     const mode = currentMode();
     if (app.result && app.resultMode === mode.id) {
-      mode.draw(stage, app.result);
+      // 物件偵測在攝影機播放時會讓框平滑地滑到新位置，需要知道現在是不是播放中、現在幾點
+      mode.draw(stage, app.result, { live: source.kind() === 'camera' && !app.paused, now: performance.now() });
     }
     setApp({ dirty: false });
   }
@@ -260,7 +278,8 @@
         record(mode, result);
       }
     } catch (error) {
-      if (!isCurrent() || models.isConsentError(error)) {
+      // 換了模型、舊的模型已釋放：不是錯誤，下一格會用新的模型繼續
+      if (!isCurrent() || models.isConsentError(error) || models.isReleasedError(error)) {
         return;
       }
       setApp({ logNext: false });
@@ -269,7 +288,9 @@
         setPaused(true);
       }
     } finally {
-      setApp({ busy: false });
+      // 手機上攝影機連續辨識時，兩次之間留一點空檔，讓畫面有時間更新（顯示卡同時要畫攝影機畫面）
+      const gap = kind === 'camera' && App.deviceProfile.constrained ? CAMERA_GAP_MS : 0;
+      setApp({ busy: false, nextRunAt: performance.now() + gap });
     }
   }
 
@@ -282,7 +303,7 @@
     if (live || app.dirty) {
       redraw();
     }
-    if (!app.busy && (live || app.rerun)) {
+    if (!app.busy && (live || app.rerun) && performance.now() >= app.nextRunAt) {
       runInference();
     }
   }

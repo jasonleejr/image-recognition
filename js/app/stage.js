@@ -7,6 +7,7 @@
   const { geometry, detection } = root.VisionCore;
 
   const MAX_STAGE_SIDE = 1280;
+  const CONSTRAINED_STAGE_SIDE = 960;
   const MIN_FONT_PX = 14;
   const FONT_DIVISOR = 45;
   const FONT_FAMILY = 'system-ui, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif';
@@ -16,7 +17,13 @@
   /**
    * @param {HTMLCanvasElement} canvas
    */
-  function createStage(canvas) {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {{ constrained?: boolean }} [options] constrained：手機、平板——畫布最長邊改成 960，每一格要畫的像素少一半左右，
+   *   攝影機畫面比較順（手機螢幕上畫面本來就只有 400 點寬左右，看不出差別）
+   */
+  function createStage(canvas, { constrained = false } = {}) {
+    const maxSide = constrained ? CONSTRAINED_STAGE_SIDE : MAX_STAGE_SIDE;
     const ctx = canvas.getContext('2d');
     let view = { width: 0, height: 0, scale: 1, mirrored: false };
 
@@ -26,7 +33,7 @@
      * @param {boolean} mirrored
      */
     function prepare(sourceSize, mirrored) {
-      const fit = geometry.fitWithin(sourceSize.width, sourceSize.height, MAX_STAGE_SIDE);
+      const fit = geometry.fitWithin(sourceSize.width, sourceSize.height, maxSide);
       if (canvas.width !== fit.width || canvas.height !== fit.height) {
         canvas.width = fit.width;
         canvas.height = fit.height;

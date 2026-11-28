@@ -12,6 +12,8 @@
   const MIN_BOXES = 1;
   const MAX_BOXES = 100;
   const DEFAULT_BOXES = 30;
+  /** 攝影機畫面上，框從舊位置滑到新位置花多久（毫秒）：夠順，又不會讓框明顯落後。 */
+  const GLIDE_MS = 150;
 
   function createDetectMode() {
     const thresholdInput = ui.$('#detect-threshold');
@@ -21,6 +23,31 @@
     const listNode = ui.$('#detect-list');
     const picker = root.VisionApp.createModelPicker('detect', { select: ui.$('#detect-model'), spec: ui.$('#detect-spec') }, models.knownDevice);
     let onSettingsChange = () => {};
+    /** 平滑移動的狀態：哪一次結果開始滑、從哪些框滑過去、什麼時候開始；shown 是上一格畫出來的框。 */
+    let glide = { result: null, from: [], start: 0 };
+    let shown = [];
+
+    function resetGlide() {
+      glide = { result: null, from: [], start: 0 };
+      shown = [];
+    }
+
+    /**
+     * 攝影機播放中：新結果一來，框從目前畫面上的位置滑過去（detection.glideDetections）；
+     * 圖片或暫停時直接畫在結果的位置（不會再有下一格把框滑完）。
+     */
+    function boxesToDraw(result, { live, now }) {
+      const target = visible(result);
+      if (!live) {
+        resetGlide();
+        return target;
+      }
+      if (result !== glide.result) {
+        glide = { result, from: shown, start: now };
+      }
+      shown = detection.glideDetections(glide.from, target, (now - glide.start) / GLIDE_MS);
+      return shown;
+    }
 
     /** 空白或非數字時回到預設值，其餘限制在允許範圍內。 */
     function maxBoxes() {
@@ -69,8 +96,9 @@
         const raw = await models.detect(picker.key(), source, { maxBoxes: maxBoxes(), minScore: MODEL_MIN_SCORE });
         return { raw };
       },
-      draw(stage, result) {
-        visible(result).forEach((d) => {
+      /** @param {{ live?: boolean, now?: number }} [frame] main.js 每一格重畫時傳入：是不是播放中的攝影機、現在的時間 */
+      draw(stage, result, { live = false, now = 0 } = {}) {
+        boxesToDraw(result, { live, now }).forEach((d) => {
           const text = `${labels.toChinese(d.class)} ${detection.formatPercent(d.score)}`;
           stage.drawBox(d.bbox, text, detection.colorForLabel(d.class));
         });
@@ -86,12 +114,15 @@
       reset() {
         summaryNode.textContent = '等待影像…';
         listNode.replaceChildren();
+        resetGlide();
       },
       /** @param {(change: { rerun: boolean, reload: boolean }) => void} listener */
       setSettingsListener(listener) {
         onSettingsChange = listener;
       },
-      deactivate() {},
+      deactivate() {
+        resetGlide();
+      },
     });
   }
 
