@@ -4,28 +4,45 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const catalog = require('../js/core/catalog');
 
-test('每一項能力都恰好有一個預設（最強）模型與一個輕量模型；只有物件偵測另有兩個手機版', () => {
+test('每一項能力都恰好有一個預設（最強）模型與一個輕量模型；只有物件偵測另有兩個手機版與 80 類的替代版', () => {
   catalog.CAPABILITIES.forEach((cap) => {
     const tiers = catalog.modelsFor(cap.id).map((m) => m.tier);
     assert.equal(tiers.filter((t) => t === 'best').length, 1, cap.id);
     assert.equal(tiers.filter((t) => t === 'light').length, 1, cap.id);
     const mobile = catalog.modelsFor(cap.id).filter((m) => m.tier === 'mobile');
+    const alt = catalog.modelsFor(cap.id).filter((m) => m.tier === 'alt');
     if (cap.id === 'detect') {
       assert.deepEqual(mobile.map((m) => m.mobileDevice).sort(), ['wasm', 'webgpu']);
+      assert.ok(alt.length > 0);
+      alt.forEach((m) => assert.equal(m.classes, 80, m.key));
     } else {
       assert.equal(mobile.length, 0, cap.id);
+      assert.equal(alt.length, 0, cap.id);
     }
   });
 });
 
-test('手機版比輕量版更小：下載量較少，公開分數也較低（照實標示準確率的代價）', () => {
+test('物件偵測預設用認得 365 類的 Objects365 版；每個偵測模型都標明認得幾類', () => {
+  assert.equal(catalog.defaultModel('detect').classes, 365);
+  assert.equal(catalog.defaultModel('detect', { constrained: true, mobileGpu: true }).classes, 365);
+  assert.equal(catalog.modelsFor('detect').find((m) => m.tier === 'light').classes, 365);
+  catalog.modelsFor('detect').forEach((m) => {
+    assert.ok([80, 365].includes(m.classes), m.key);
+    assert.match(m.name, new RegExp(`${m.classes} 類`), m.key);
+    assert.equal(m.score.benchmark, m.classes === 365 ? 'Objects365 val' : 'COCO val2017', m.key);
+  });
+});
+
+test('手機版比輕量版更小：下載量較少；同一個評測基準上的公開分數也較低（照實標示準確率的代價）', () => {
   const light = catalog.modelsFor('detect').find((m) => m.tier === 'light');
   catalog.modelsFor('detect')
     .filter((m) => m.tier === 'mobile')
     .forEach((m) => {
       ['webgpu', 'wasm'].forEach((device) => assert.ok(catalog.downloadMB(m, device) < catalog.downloadMB(light, device), `${m.key} ${device}`));
-      assert.equal(m.score.metric, light.score.metric);
-      assert.ok(m.score.value < light.score.value, m.key);
+      if (m.score.benchmark === light.score.benchmark) {
+        assert.equal(m.score.metric, light.score.metric);
+        assert.ok(m.score.value < light.score.value, m.key);
+      }
     });
 });
 
@@ -222,8 +239,8 @@ test('目錄資料不可被修改', () => {
 
 test('顯示卡模式不使用實測壞掉的精度：D-FINE 不用 fp16 / q4f16，ConvNeXt V2 不用 fp16', () => {
   // headless Edge 158 實測：D-FINE fp16 / q4f16 在 WebGPU 上偵測不到任何物件；ConvNeXt V2 fp16 輸出 NaN
-  ['dfine-x-obj2coco', 'dfine-m-obj2coco'].forEach((key) => {
-    assert.equal(catalog.dtypeFor(catalog.findModel(key), 'webgpu'), 'fp32', key);
+  catalog.modelsFor('detect').forEach((m) => {
+    assert.equal(catalog.dtypeFor(m, 'webgpu'), 'fp32', m.key);
   });
   assert.notEqual(catalog.dtypeFor(catalog.findModel('convnextv2-l-384'), 'webgpu'), 'fp16');
 });
@@ -320,11 +337,12 @@ test('gateTone：CPU 提醒、或資源有限的裝置選了最強版時用警�
   assert.equal(catalog.gateTone({ cpuWarning: '', model: best, constrained: false }), '');
 });
 
-test('defaultModel：資源有限的裝置每個分頁都預設輕量版，其他裝置仍預設最強版', () => {
+test('defaultModel：資源有限的裝置預設手機版（有的話）或輕量版，其他裝置仍預設最強版', () => {
   catalog.CAPABILITIES.forEach((cap) => {
+    const hasMobile = catalog.modelsFor(cap.id).some((m) => m.tier === 'mobile');
     assert.equal(catalog.defaultModel(cap.id).tier, 'best', cap.id);
     assert.equal(catalog.defaultModel(cap.id, { constrained: false }).tier, 'best', cap.id);
-    assert.equal(catalog.defaultModel(cap.id, { constrained: true }).tier, 'light', cap.id);
+    assert.equal(catalog.defaultModel(cap.id, { constrained: true }).tier, hasMobile ? 'mobile' : 'light', cap.id);
   });
 });
 
@@ -408,18 +426,19 @@ test('deviceNoteText：最強版在這台裝置上不能選時，不叫使用者
   assert.match(blocked, /記憶體不夠/);
 });
 
-test('defaultModel：iPhone／iPad 的物件偵測有顯示卡時用 D-FINE-S，只用 CPU 時用 D-FINE-N；其他模式仍是輕量版', () => {
-  assert.equal(catalog.defaultModel('detect', { constrained: true, appleMobile: true, mobileGpu: true }).key, 'dfine-s-obj2coco');
+test('defaultModel：手機的物件偵測有顯示卡時用 365 類的 D-FINE-S，只用 CPU 時用 D-FINE-N；其他模式仍是輕量版', () => {
+  assert.equal(catalog.defaultModel('detect', { constrained: true, appleMobile: true, mobileGpu: true }).key, 'dfine-s-obj365');
   assert.equal(catalog.defaultModel('detect', { constrained: true, appleMobile: true, mobileGpu: false }).key, 'dfine-n-coco');
   ['find', 'classify', 'describe', 'custom'].forEach((cap) => {
     assert.equal(catalog.defaultModel(cap, { constrained: true, appleMobile: true, mobileGpu: true }).tier, 'light', cap);
   });
-  // Android 等其他手機不變
-  assert.equal(catalog.defaultModel('detect', { constrained: true }).tier, 'light');
+  // Android 手機、平板與記憶體少的電腦也一樣用手機版
+  assert.equal(catalog.defaultModel('detect', { constrained: true, mobileGpu: true }).key, 'dfine-s-obj365');
+  assert.equal(catalog.defaultModel('detect', { constrained: true }).key, 'dfine-n-coco');
 });
 
 test('deviceFor：iPhone／iPad 上只有標明給顯示卡用的手機版能用顯示卡，其他模型一律用 CPU', () => {
-  const small = catalog.findModel('dfine-s-obj2coco');
+  const small = catalog.findModel('dfine-s-obj365');
   const tiny = catalog.findModel('dfine-n-coco');
   const light = catalog.findModel('dfine-m-obj2coco');
   assert.equal(catalog.deviceFor(small, 'webgpu-f16', { appleMobile: true }), 'webgpu');
@@ -432,8 +451,17 @@ test('deviceFor：iPhone／iPad 上只有標明給顯示卡用的手機版能用
 });
 
 test('手機版：iPhone 上不會被擋，確認框說明這是手機版', () => {
-  const small = catalog.findModel('dfine-s-obj2coco');
+  const small = catalog.findModel('dfine-s-obj365');
   assert.equal(catalog.isBlockedOnAppleMobile(small), false);
   assert.match(catalog.deviceNoteText(small, true), /手機版/);
   assert.equal(catalog.gateTone({ cpuWarning: '', model: small, constrained: true }), '');
+});
+
+test('每個偵測模型都有畫面上預設的信心門檻；給分偏低的 D-FINE-N 門檻比較低', () => {
+  catalog.modelsFor('detect').forEach((m) => {
+    assert.ok(m.threshold >= 0.1 && m.threshold <= 0.95, m.key);
+    // 介面上的滑桿每格 5%
+    assert.equal(Math.round(m.threshold * 100) % 5, 0, m.key);
+  });
+  assert.ok(catalog.findModel('dfine-n-coco').threshold < catalog.findModel('dfine-s-obj365').threshold);
 });

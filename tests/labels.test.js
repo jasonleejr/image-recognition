@@ -48,3 +48,39 @@ test('D-FINE 設定檔的 VOC 式名稱也能翻成中文', () => {
 test('每個別名都對應到 COCO 標籤表裡存在的類別', () => {
   Object.values(labels.LABEL_ALIASES).forEach((name) => assert.ok(name in labels.COCO_LABELS_ZH, name));
 });
+
+// D-FINE Objects365 版設定檔（onnx-community/dfine_s_obj365-ONNX @ a61e4cd）裡的 365 個類別名稱，照原樣（含原資料集的拼字）
+const OBJECTS365_NAMES = require('./fixtures/objects365-names.json');
+
+test('Objects365 的 365 個類別每一個都有中文名稱', () => {
+  assert.equal(OBJECTS365_NAMES.length, 365);
+  assert.equal(Object.keys(labels.OBJECTS365_LABELS_ZH).length, 365);
+  OBJECTS365_NAMES.forEach((name) => {
+    const zh = labels.toChinese(name);
+    assert.notEqual(zh, name, `「${name}」沒有翻成中文`);
+    assert.match(zh, /[一-鿿]/, name);
+  });
+});
+
+test('toChinese 不分大小寫：Objects365 的名稱是大寫開頭', () => {
+  assert.equal(labels.toChinese('Sneakers'), '運動鞋');
+  assert.equal(labels.toChinese('Cell Phone'), '手機');
+  assert.equal(labels.toChinese('Cabinet/shelf'), '櫃子');
+  assert.equal(labels.toChinese('PERSON'), '人');
+});
+
+test('COCO 與 Objects365 都有的類別，中文名稱一致', () => {
+  Object.keys(labels.COCO_LABELS_ZH)
+    .filter((key) => Object.prototype.hasOwnProperty.call(labels.OBJECTS365_LABELS_ZH, key))
+    .forEach((key) => assert.equal(labels.OBJECTS365_LABELS_ZH[key], labels.COCO_LABELS_ZH[key], key));
+});
+
+test('Objects365 標籤表不可被修改', () => {
+  assert.ok(Object.isFrozen(labels.OBJECTS365_LABELS_ZH));
+});
+
+test('isPlaceholderLabel：Objects365 設定檔第 0 類是佔位用的「None」，不是物件', () => {
+  assert.equal(labels.isPlaceholderLabel('None'), true);
+  assert.equal(labels.isPlaceholderLabel('Person'), false);
+  assert.equal(labels.isPlaceholderLabel(undefined), true);
+});

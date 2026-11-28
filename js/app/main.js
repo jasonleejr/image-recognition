@@ -17,8 +17,10 @@
   const FLASH_MS = 250;
   /** 「上次跳掉」的說明比較長，顯示久一點。 */
   const CRASH_TOAST_MS = 12000;
-  /** 手機上兩次攝影機辨識之間至少隔多久（毫秒）。 */
-  const CAMERA_GAP_MS = 80;
+  /** 手機上兩次攝影機辨識之間至少隔多久（毫秒）：留一點時間讓畫面更新，框在這段時間由追蹤帶著走。 */
+  const CAMERA_GAP_MS = 40;
+  /** 攝影機超過這麼久沒有通知新的一格，就不再等通知、每一格都重畫（毫秒）。 */
+  const FRAME_STALL_MS = 250;
   const GPU_NAME = 'GPU（WebGPU）';
 
   const dom = Object.freeze({
@@ -32,6 +34,7 @@
     fileInput: ui.$('#file-input'),
     mirror: ui.$('#mirror'),
     pauseButton: ui.$('#btn-pause'),
+    liveButton: ui.$('#btn-live'),
     snapshotButton: ui.$('#btn-snapshot'),
     downloadButton: ui.$('#btn-download'),
     tabList: ui.$('[role="tablist"]'),
@@ -47,6 +50,13 @@
   const source = App.createSource(dom.video, { onCameraLost: handleCameraLost });
   const stage = App.createStage(dom.canvas, { constrained: App.deviceProfile.constrained });
   const historyPanel = App.createHistoryPanel();
+  const liveView = App.createLiveView({
+    onClose: closeLiveView,
+    onFlip: flipCamera,
+    onPause: () => setPaused(!app.paused),
+    onRecord: snapshot,
+    onSave: downloadSnapshot,
+  });
 
   let app = Object.freeze({
     modeId: 'detect',
@@ -59,6 +69,8 @@
     resultMode: null,
     sourceVersion: 0,
     nextRunAt: 0,
+    // 手機的主鏡頭在背面，辨識眼前的東西用後鏡頭；電腦的攝影機對著自己，用前鏡頭
+    facing: App.deviceProfile.constrained ? 'environment' : 'user',
     fps: metrics.createFpsMeter(),
     lastError: Object.freeze({ message: '', time: 0 }),
   });
@@ -194,6 +206,11 @@
     dom.cameraButton.textContent = kind === 'camera' ? '關閉攝影機' : '開啟攝影機';
     dom.pauseButton.disabled = kind !== 'camera';
     dom.pauseButton.textContent = app.paused ? '繼續' : '暫停';
+    dom.liveButton.disabled = kind !== 'camera';
+    liveView.setPaused(app.paused);
+    if (kind !== 'camera') {
+      liveView.exit();
+    }
     dom.mirror.disabled = kind !== 'camera';
     dom.snapshotButton.disabled = !hasSource;
     dom.downloadButton.disabled = !hasSource;
@@ -210,6 +227,8 @@
       if (paused) {
         dom.video.pause();
         models.markIdle();
+        // 停住的這一格用模型原本的大小再辨識一次（播放中為了速度，物件偵測用的是比較小的輸入）
+        requestRerun();
       } else {
         dom.video.play().catch(notifyError);
       }
@@ -229,23 +248,52 @@
       fps: metrics.createFpsMeter(),
     });
     currentMode().reset();
+    liveView.clearSummary();
+    liveView.setHud('');
     updateControls();
     models.markIdle();
   }
 
   function redraw() {
-    stage.prepare(source.size(), source.kind() === 'camera' && dom.mirror.checked);
+    stage.prepare(source.size(), source.kind() === 'camera' && dom.mirror.checked, liveView.frame());
     stage.drawFrame(source.element());
     const mode = currentMode();
     if (app.result && app.resultMode === mode.id) {
-      // 物件偵測在攝影機播放時會讓框平滑地滑到新位置，需要知道現在是不是播放中、現在幾點
-      mode.draw(stage, app.result, { live: source.kind() === 'camera' && !app.paused, now: performance.now() });
+      // 物件偵測在攝影機播放時讓框跟著物體移動，需要知道現在是不是播放中、現在幾點，以及攝影機畫面本身
+      mode.draw(stage, app.result, {
+        live: source.kind() === 'camera' && !app.paused,
+        now: performance.now(),
+        source: source.element(),
+        size: source.size(),
+      });
     }
     setApp({ dirty: false });
   }
 
+  /**
+   * 攝影機畫面上的即時讀數：每秒辨識幾次；物件偵測另外顯示每次花多久、這次把畫面縮成多大交給模型。
+   * @param {string} kind 影像來源
+   * @returns {string}
+   */
+  function hudText(kind) {
+    if (kind !== 'camera' || !(app.fps.fps > 0)) {
+      return '';
+    }
+    const mode = currentMode();
+    const stats = mode.liveStats ? mode.liveStats() : null;
+    const rate = `${app.fps.fps.toFixed(1)} 次/秒`;
+    return stats ? `${rate} · ${Math.round(stats.ms)} 毫秒 · ${stats.width}×${stats.height}` : rate;
+  }
+
   function showFps(kind) {
-    dom.fps.textContent = kind === 'camera' && app.fps.fps > 0 ? `${app.fps.fps.toFixed(1)} 次/秒` : '';
+    const text = hudText(kind);
+    dom.fps.textContent = text;
+    liveView.setHud(text);
+  }
+
+  /** 全螢幕掃描畫面下方的摘要：模式有提供分項（物件偵測）就用，其他模式用和辨識紀錄一樣的一句話。 */
+  function showLiveSummary(mode, result) {
+    liveView.setSummary(mode.liveSummary ? mode.liveSummary(result) : { text: mode.summarize(result), chips: [] });
   }
 
   async function runInference() {
@@ -266,12 +314,15 @@
       const spec = mode.picker.current();
       const device = (await models.deviceOf(spec.key)) || models.knownDevice(spec);
       const step = { kind: 'infer', model: spec.name, device };
-      const result = await models.guarded(step, () => mode.infer(element));
-      if (!isCurrent()) {
+      // 播放中的攝影機：物件偵測會用比較小的輸入換速度；圖片與暫停的畫面用模型原本的大小
+      const result = await models.guarded(step, () => mode.infer(element, { live: kind === 'camera' && !app.paused }));
+      // 辨識到一半換了模型：這是舊模型的結果（類別、分數的習慣都不同），丟掉，下一格用新的模型
+      if (!isCurrent() || mode.picker.key() !== spec.key) {
         return;
       }
       setApp({ result, resultMode: mode.id, dirty: true, fps: metrics.tickFps(app.fps, performance.now()) });
       mode.render(result);
+      showLiveSummary(mode, result);
       showFps(kind);
       if (app.logNext) {
         setApp({ logNext: false });
@@ -291,16 +342,42 @@
       // 手機上攝影機連續辨識時，兩次之間留一點空檔，讓畫面有時間更新（顯示卡同時要畫攝影機畫面）
       const gap = kind === 'camera' && App.deviceProfile.constrained ? CAMERA_GAP_MS : 0;
       setApp({ busy: false, nextRunAt: performance.now() + gap });
+      // 圖片或暫停的畫面辨識完就沒事了：清掉「上次跳掉」的紀錄，之後閒置時被系統收掉不會誤判
+      if (kind !== 'camera' || app.paused) {
+        models.markIdle();
+      }
     }
   }
 
-  function frame() {
+  /**
+   * 攝影機有沒有新的一格。攝影機每秒約 30 格、螢幕每秒 60 格，同一格不必畫兩次——省下來的顯示卡時間留給辨識。
+   * 瀏覽器不支援 requestVideoFrameCallback，或超過 FRAME_STALL_MS 沒有通知時，就當成每一格都是新的（和原本一樣）。
+   */
+  let videoFrame = { fresh: true, at: 0 };
+
+  function watchVideoFrames() {
+    if (typeof dom.video.requestVideoFrameCallback !== 'function') {
+      return;
+    }
+    const onFrame = (now) => {
+      videoFrame = { fresh: true, at: now };
+      dom.video.requestVideoFrameCallback(onFrame);
+    };
+    dom.video.requestVideoFrameCallback(onFrame);
+  }
+
+  function hasNewVideoFrame(now) {
+    return videoFrame.fresh || now - videoFrame.at > FRAME_STALL_MS;
+  }
+
+  function frame(now) {
     requestAnimationFrame(frame);
     if (!source.isReady()) {
       return;
     }
     const live = source.kind() === 'camera' && !app.paused;
-    if (live || app.dirty) {
+    if (app.dirty || (live && hasNewVideoFrame(now))) {
+      videoFrame = { fresh: false, at: videoFrame.at };
       redraw();
     }
     if (!app.busy && (live || app.rerun) && performance.now() >= app.nextRunAt) {
@@ -323,6 +400,8 @@
       panel.hidden = panel.dataset.panel !== id;
     });
     modes[id].reset();
+    liveView.setMode(modes[id].title);
+    liveView.clearSummary();
     requestRerun();
     loadModeModel(modes[id]);
   }
@@ -343,13 +422,50 @@
     dom.cameraSelect.disabled = disabled;
   }
 
-  async function startCamera(deviceId) {
+  /** 掃描畫面的版面變了（開、關、轉向、畫面大小改變）：重新算影像怎麼擺，並重畫一次（暫停時不會自己重畫）。 */
+  function relayoutLiveView() {
+    liveView.fit(source.size());
+    setApp({ dirty: true });
+  }
+
+  function openLiveView() {
+    liveView.enter();
+    relayoutLiveView();
+  }
+
+  /** 掃描畫面的關閉鈕：手機上等於關掉攝影機、回到工作台；電腦上只離開全螢幕，攝影機繼續開著。 */
+  function closeLiveView() {
+    if (App.deviceProfile.constrained && source.kind() === 'camera') {
+      toggleCamera();
+    } else {
+      liveView.exit();
+      setApp({ dirty: true });
+    }
+    dom.cameraButton.focus({ preventScroll: true });
+  }
+
+  /**
+   * @param {string} [deviceId] 指定攝影機；不指定時依 app.facing 選前鏡頭或後鏡頭
+   * @param {{ flip?: boolean }} [options] flip：正在切換前後鏡頭（先關掉目前的再開另一個）
+   */
+  async function startCamera(deviceId, { flip = false } = {}) {
     const kindBefore = source.kind();
     setCameraControlsDisabled(true);
     try {
-      const started = await source.startCamera(deviceId);
+      const started = await source.startCamera(deviceId, { facing: app.facing, releaseFirst: flip });
       if (started) {
+        // 後鏡頭照的是眼前的東西，不鏡像才不會左右顛倒；前鏡頭像照鏡子，鏡像比較自然
+        // 也記下實際拿到的是哪一顆（只有一顆鏡頭的裝置，要求後鏡頭也只會拿到前鏡頭）
+        const facing = source.facing();
+        if (facing) {
+          dom.mirror.checked = facing !== 'environment';
+          setApp({ facing });
+        }
         onSourceChanged();
+        // 手機上直接進入全螢幕掃描：原本的版面要上下捲才看得到畫面和結果
+        if (App.deviceProfile.constrained) {
+          openLiveView();
+        }
       }
     } catch (error) {
       notifyError(error);
@@ -367,6 +483,40 @@
     } finally {
       setCameraControlsDisabled(false);
     }
+  }
+
+  /** 切換前後鏡頭；失敗（例如這台裝置只有一顆鏡頭）就記回原本的方向。 */
+  async function flipCamera() {
+    if (source.kind() !== 'camera' || dom.cameraButton.disabled) {
+      return;
+    }
+    const previous = app.facing;
+    setApp({ facing: previous === 'environment' ? 'user' : 'environment' });
+    await startCamera(undefined, { flip: true });
+    if (source.kind() !== 'camera') {
+      setApp({ facing: previous });
+    } else if (source.facing() === previous) {
+      ui.toast('找不到另一顆鏡頭，繼續使用目前的鏡頭', 'warn');
+    }
+  }
+
+  /** 手機上，開頭的大按鈕直接開攝影機進入全螢幕掃描（少捲一次、少按一次）。 */
+  function bindScanShortcut() {
+    const link = document.querySelector('[data-action="scan"]');
+    if (!link || !App.deviceProfile.constrained) {
+      return;
+    }
+    link.textContent = '開啟攝影機掃描';
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      // 先把工作台捲到畫面上，關掉掃描畫面時就停在這裡
+      dom.viewer.scrollIntoView({ block: 'center' });
+      if (source.kind() !== 'camera') {
+        startCamera(dom.cameraSelect.value || undefined);
+      } else {
+        openLiveView();
+      }
+    });
   }
 
   function handleCameraLost() {
@@ -481,6 +631,14 @@
     });
     dom.mirror.addEventListener('change', () => setApp({ dirty: true }));
     dom.pauseButton.addEventListener('click', () => setPaused(!app.paused));
+    dom.liveButton.addEventListener('click', () => {
+      if (source.kind() === 'camera') {
+        openLiveView();
+      }
+    });
+    window.addEventListener('resize', relayoutLiveView);
+    // 手機轉向時，攝影機畫面的寬高可能比視窗晚一點才換過來
+    dom.video.addEventListener('resize', relayoutLiveView);
     dom.snapshotButton.addEventListener('click', snapshot);
     dom.downloadButton.addEventListener('click', downloadSnapshot);
     dom.tabs.forEach((tab) => tab.addEventListener('click', () => switchMode(tab.dataset.mode)));
@@ -507,6 +665,7 @@
         setApp({ dirty: true });
         if (app.result && app.resultMode === mode.id) {
           mode.render(app.result);
+          showLiveSummary(mode, app.result);
         }
       });
     });
@@ -531,6 +690,9 @@
   }
 
   bindEvents();
+  bindScanShortcut();
+  // 手機、平板有前後兩顆鏡頭可以切換；電腦用工具列的攝影機選單
+  liveView.setFlipVisible(App.deviceProfile.constrained);
   const crashText = models.lastCrashMessage();
   if (crashText) {
     ui.toast(crashText, 'warn', CRASH_TOAST_MS);
@@ -538,5 +700,6 @@
   App.renderSourcesPanel(ui.$('#sources-body'));
   switchMode('detect');
   updateControls();
+  watchVideoFrames();
   requestAnimationFrame(frame);
 })(self);

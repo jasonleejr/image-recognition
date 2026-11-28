@@ -1,8 +1,10 @@
 /**
  * 直接執行 ONNX 檔（不經 Transformers.js 的前後處理）時用到的純函式，以及記憶體不足的判斷。
  *
- * 目前用在「影像分類」的 EVA-02-L：它的 ONNX 檔吃「0–255 的 RGB、通道分開排列（NCHW）」，
- * 輸出 1000 個 logits，要自己做 softmax 與排序。
+ * 用在兩個地方：
+ *  - 「影像分類」的 EVA-02-L：它的 ONNX 檔吃「0–255 的 RGB、通道分開排列（NCHW）」，輸出 1000 個 logits，要自己做 softmax 與排序。
+ *  - 「物件偵測」的 D-FINE：為了能用比 640 小的輸入（攝影機加速，見 pacing.js），不經函式庫的前處理（它固定縮成 640），
+ *    自己把畫面轉成 0–1 的 NCHW（主執行緒在 models.js，背景執行緒在 detect-worker.js）。
  */
 (function (root, factory) {
   'use strict';
@@ -17,20 +19,26 @@
 
   const CHANNELS = 3;
   const RGBA = 4;
+  /** 把 0–255 換成 0–1 的倍率（D-FINE 的前處理：rescale_factor = 1/255，不做正規化）。 */
+  const UNIT_SCALE = 1 / 255;
   /** ONNX Runtime / 瀏覽器在記憶體不夠時的錯誤訊息片段。 */
   const OUT_OF_MEMORY = /failed to allocate|out of memory|array buffer allocation failed|memory access out of bounds/i;
   const WORKER_START_FAILURE = /no available backend found|worker not ready|previous call to 'initWasm\(\)' failed/i;
 
   /**
-   * canvas 的 RGBA（逐像素交錯）轉成 RGB 三個平面（NCHW），數值維持 0–255。
+   * canvas 的 RGBA（逐像素交錯）轉成 RGB 三個平面（NCHW）。
    * @param {ArrayLike<number>} rgba 長度必須是 width × height × 4
    * @param {number} width
    * @param {number} height
+   * @param {number} [scale] 每個數值乘上多少：預設 1（維持 0–255，EVA-02 用）；D-FINE 要 0–1，傳 UNIT_SCALE
    * @returns {Float32Array} 長度 3 × width × height：先全部 R，再全部 G，最後全部 B
    */
-  function rgbaToPlanar(rgba, width, height) {
+  function rgbaToPlanar(rgba, width, height, scale = 1) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
       throw new Error('影像尺寸必須是正整數');
+    }
+    if (!Number.isFinite(scale) || scale <= 0) {
+      throw new Error('倍率必須是正數');
     }
     const plane = width * height;
     if (!rgba || rgba.length !== plane * RGBA) {
@@ -39,9 +47,9 @@
     const out = new Float32Array(plane * CHANNELS);
     for (let i = 0; i < plane; i += 1) {
       const p = i * RGBA;
-      out[i] = rgba[p];
-      out[plane + i] = rgba[p + 1];
-      out[2 * plane + i] = rgba[p + 2];
+      out[i] = rgba[p] * scale;
+      out[plane + i] = rgba[p + 1] * scale;
+      out[2 * plane + i] = rgba[p + 2] * scale;
     }
     return out;
   }
@@ -87,5 +95,5 @@
     return WORKER_START_FAILURE.test(messageOf(error));
   }
 
-  return Object.freeze({ rgbaToPlanar, softmaxTopK, isOutOfMemory, isWorkerStartFailure });
+  return Object.freeze({ UNIT_SCALE, rgbaToPlanar, softmaxTopK, isOutOfMemory, isWorkerStartFailure });
 });

@@ -53,3 +53,12 @@ test('isWorkerStartFailure：辨認背景 Worker 沒有啟動的錯誤', () => {
   assert.equal(pixels.isWorkerStartFailure(new Error('failed to allocate a buffer of size 1884387833')), false);
   assert.equal(pixels.isWorkerStartFailure(null), false);
 });
+
+test('rgbaToPlanar：可以指定倍率，D-FINE 用 1/255 把 0–255 換成 0–1', () => {
+  const rgba = Uint8ClampedArray.from([255, 0, 51, 255]);
+  const planar = pixels.rgbaToPlanar(rgba, 1, 1, pixels.UNIT_SCALE);
+  assert.ok(Math.abs(planar[0] - 1) < 1e-6);
+  assert.equal(planar[1], 0);
+  assert.ok(Math.abs(planar[2] - 0.2) < 1e-6);
+  assert.throws(() => pixels.rgbaToPlanar(rgba, 1, 1, 0), /倍率/);
+});

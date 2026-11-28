@@ -1,0 +1,430 @@
+/*
+ * 全螢幕掃描畫面（js/app/live-view.js）：攝影機畫面鋪滿螢幕，介面只剩上方一條讀數、下方一張結果卡。
+ *
+ * 設計：和工作台同一套「黑色儀器面板」，但這裡畫面本身是主角——
+ *   - 上下各一層由黑到透明的漸層，讓字壓在任何畫面上都看得清楚，中間完全不擋。
+ *   - 讀數用等寬字（數字不會左右跳），綠點代表正在辨識、琥珀代表準備中、灰色代表暫停。
+ *   - 下方的卡片是深色玻璃；手機等資源有限的裝置（.is-lite）不用毛玻璃，改成更不透明的底色，
+ *     因為底下是每一格都在變的攝影機畫面，毛玻璃每一格都要重算。
+ *   - 中間的大圓鈕是「定格」：按下去畫面停住，用完整大小再辨識一次。
+ */
+
+/* 頁面用了 viewport-fit=cover（掃描畫面才能鋪到瀏海旁邊）；一般頁面橫放時兩側要讓開瀏海 */
+body {
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+/* 掃描畫面開著時，後面的頁面不能捲動 */
+.is-live-open,
+.is-live-open body {
+  overflow: hidden;
+}
+
+.viewer.is-live {
+  position: fixed;
+  inset: 0;
+  z-index: 25; /* 蓋過導覽列（20），但在提示訊息（30）下面 */
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000000;
+}
+
+/* 四角的對焦括號留著，框住上下兩塊介面之間的範圍 */
+.viewer.is-live::before {
+  --bracket: rgba(255, 255, 255, 0.42);
+  inset: calc(env(safe-area-inset-top, 0px) + 76px) 18px calc(env(safe-area-inset-bottom, 0px) + 232px);
+}
+
+.viewer.is-live #stage {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  object-fit: contain;
+}
+
+.viewer.is-live.is-cover #stage {
+  object-fit: cover;
+}
+
+/* 讀數改顯示在上方的膠囊裡 */
+.viewer.is-live .fps {
+  display: none;
+}
+
+.viewer.is-live .gate {
+  z-index: 5;
+}
+
+.live {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none; /* 中間不擋畫面，只有上下兩塊介面接受點擊 */
+}
+
+.live[hidden] {
+  display: none;
+}
+
+/* ============ 上方：關閉、讀數、切換鏡頭 ============ */
+.live-top {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 36px max(14px, env(safe-area-inset-left, 0px));
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.66), rgba(0, 0, 0, 0));
+}
+
+.live-top > * {
+  pointer-events: auto;
+}
+
+.live-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  background: rgba(12, 12, 14, 0.82);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast),
+    transform var(--duration-fast);
+}
+
+.live-icon:hover {
+  background: rgba(40, 40, 46, 0.9);
+}
+
+.live-icon:active {
+  transform: scale(0.94);
+}
+
+.live-icon[hidden] {
+  display: grid;
+  visibility: hidden; /* 位置留著，讀數才會維持在正中間 */
+}
+
+.live-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.live-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  justify-self: center;
+  max-width: 100%;
+  margin: 0;
+  padding: 9px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-pill);
+  background: rgba(12, 12, 14, 0.82);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.live-hud > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.live-dot[data-tone="live"],
+.live-dot[data-tone="ready"] {
+  background: var(--ok);
+}
+
+.live-dot[data-tone="live"] {
+  animation: live-pulse 1.8s ease-out infinite;
+}
+
+.live-dot[data-tone="error"] {
+  background: var(--danger);
+}
+
+.live-dot[data-tone="paused"] {
+  background: var(--ink-3);
+}
+
+@keyframes live-pulse {
+  from {
+    box-shadow: 0 0 0 0 rgba(48, 209, 88, 0.55);
+  }
+
+  to {
+    box-shadow: 0 0 0 9px rgba(48, 209, 88, 0);
+  }
+}
+
+/* ============ 下方：結果與按鈕 ============ */
+.live-bottom {
+  padding: 56px max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0));
+}
+
+.live-sheet {
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 26px;
+  background: rgba(14, 14, 17, 0.7);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.55),
+    var(--sheen);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  pointer-events: auto;
+}
+
+.is-lite .live-sheet {
+  background: rgba(14, 14, 17, 0.9);
+  box-shadow: var(--sheen);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.live-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 var(--space-3);
+  color: var(--ink);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.live-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-mode {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 184, 41, 0.5);
+  border-radius: var(--radius-plate);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.live-chips {
+  display: flex;
+  gap: var(--space-2);
+  min-height: 36px;
+  margin: 0 calc(var(--space-4) * -1) 14px;
+  padding: 0 var(--space-4);
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.live-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.live-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.live-chip::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chip, var(--violet));
+}
+
+.live-actions {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.live-action {
+  justify-self: center;
+  min-width: 92px;
+  height: 46px;
+  padding: 0 var(--space-4);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-base);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast),
+    transform var(--duration-fast);
+}
+
+.live-action:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.live-action:active {
+  transform: scale(0.96);
+}
+
+/* 定格鈕：白色外圈，裡面是紫色的圓；暫停時換成白色的播放三角形 */
+.live-shutter {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+  transition: transform var(--duration-fast);
+}
+
+.live-shutter:active {
+  transform: scale(0.93);
+}
+
+.live-shutter-core {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--violet);
+  transition: background-color var(--duration-normal);
+}
+
+.live-shutter[aria-pressed="true"] .live-shutter-core {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.live-shutter svg {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+
+.live-shutter .icon-play,
+.live-shutter[aria-pressed="true"] .icon-pause {
+  display: none;
+}
+
+.live-shutter[aria-pressed="true"] .icon-play {
+  display: block;
+}
+
+.live-icon:focus-visible,
+.live-action:focus-visible,
+.live-shutter:focus-visible {
+  outline: none;
+  box-shadow: var(--violet-ring);
+}
+
+/* 佔位提示：滑鼠與觸控各一句（手機上沒有拖曳和 Ctrl+V） */
+.placeholder .for-touch {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .placeholder .for-mouse {
+    display: none;
+  }
+
+  .placeholder .for-touch {
+    display: block;
+  }
+}
+
+/* 橫放的手機：高度不夠，結果卡縮到最精簡 */
+@media (max-height: 520px) {
+  .viewer.is-live::before {
+    display: none;
+  }
+
+  .live-bottom {
+    padding-top: var(--space-4);
+  }
+
+  .live-sheet {
+    padding: var(--space-3);
+  }
+
+  .live-chips {
+    display: none;
+  }
+
+  .live-title {
+    margin-bottom: var(--space-2);
+  }
+
+  .live-shutter {
+    width: 56px;
+    height: 56px;
+  }
+
+  .live-shutter-core {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot[data-tone="live"] {
+    animation: none;
+  }
+}

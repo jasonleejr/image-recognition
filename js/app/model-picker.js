@@ -8,7 +8,8 @@
   const { catalog } = root.VisionCore;
   const { ui } = root.VisionApp;
 
-  const TIER_TEXT = Object.freeze({ best: '最強', light: '輕量', mobile: '手機' });
+  /** alt：只認 COCO 80 類、但在那 80 類上分數比較高的替代版（目前只有物件偵測有）。 */
+  const TIER_TEXT = Object.freeze({ best: '最強', light: '輕量', mobile: '手機', alt: '高分' });
 
   /**
    * 開啟頁面時判斷一次（在 models.js）：手機、平板或記憶體 4 GB 以下的裝置，每個分頁預設用輕量版

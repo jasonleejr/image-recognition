@@ -12,9 +12,13 @@
  *     但論文分數是原始精度（fp32）的成績，瀏覽器實際執行的檔案若經過量化，必須實測量化後沒有明顯變差，
  *     否則改選「實際執行的檔案」實測較好的那一個（自訂辨識就是這種情況）。
  *  3. 另外提供較小的版本（tier: 'light'），給沒有獨立顯示卡或網路較慢的電腦使用。
- *     物件偵測另有兩個手機版（tier: 'mobile'），給 iPhone／iPad 用（見 defaultModel、deviceFor）：
+ *     物件偵測另有兩個手機版（tier: 'mobile'），給手機、平板與記憶體少的電腦用（見 defaultModel、deviceFor）：
  *     有顯示卡時用 D-FINE-S（mobileDevice: 'webgpu'），只能用 CPU 時用計算量最小的 D-FINE-N（mobileDevice: 'wasm'）。
  *     iPhone 用 CPU 跑 D-FINE-M 每張約 5 秒，攝影機框框跟不上；準確率的代價照實標在分數上。
+ *  3a. 物件偵測的預設、輕量、手機（顯示卡）三個版本都用 Objects365 訓練的 D-FINE：認得 365 類
+ *     （COCO 只有 80 類，手機、鍵盤以外的日常用品大多不認得）。兩個資料集的 AP 不能互相比較——
+ *     Objects365 類別多、比較難，同一個模型在上面的分數一定比較低。只需要 COCO 80 類、想要 COCO 上
+ *     最高分數的人，可以在「模型」選單改選 80 類版（tier: 'alt'）。D-FINE-N 官方只有 COCO 版，所以仍是 80 類。
  *  4. 分數更高但沒有採用的模型列在 REJECTED，寫明原因。它們是我查到的、包含各能力目前公開權重最高分的模型，
  *     不是全世界所有模型的清單。
  *
@@ -109,95 +113,109 @@
   });
 
   const CAPABILITIES = deepFreeze([
-    { id: 'detect', title: '物件偵測', task: 'detr', summary: '框出畫面中的物件（COCO 80 類，中文名稱）' },
+    { id: 'detect', title: '物件偵測', task: 'detr', summary: '框出畫面中的物件（最多 365 類，中文名稱）' },
     { id: 'find', title: '用文字找物件', task: 'open-vocab', summary: '輸入想找的東西，例如「杯子=cup」，系統把它框出來' },
     { id: 'classify', title: '影像分類', task: 'image-classification', summary: '整張畫面最像 ImageNet 1000 類中的哪一類' },
     { id: 'describe', title: '自訂文字分類', task: 'zero-shot', summary: '自己寫幾個候選類別，判斷畫面最符合哪一個，不必收集樣本' },
     { id: 'custom', title: '自訂辨識', task: 'embedding', summary: '自己收集樣本、訓練專屬分類器（例如剪刀石頭布）' },
   ]);
 
+  const OBJECTS365_LICENSE = 'Apache-2.0；Objects365 訓練的權重另受該資料集條款約束';
+  /** D-FINE 的訓練版本：認得幾類、公開分數是在哪個資料集上量的。 */
+  const DFINE_TRAINING = deepFreeze({
+    obj365: { classes: 365, benchmark: 'Objects365 val', text: '只用 Objects365 訓練', license: OBJECTS365_LICENSE },
+    obj2coco: { classes: 80, benchmark: 'COCO val2017', text: 'Objects365 預訓練 → COCO 微調', license: OBJECTS365_LICENSE },
+    coco: { classes: 80, benchmark: 'COCO val2017', text: '只用 COCO 訓練', license: 'Apache-2.0' },
+  });
+
+  /**
+   * D-FINE 的一個版本。同一系列只差在大小（size）與訓練資料（training），其餘設定都一樣：
+   * 顯示卡用 fp32、CPU 用 8-bit（見檔頭的精度說明），來源是官方 GitHub 的分數表與 onnx-community 的 ONNX 檔。
+   * @param {{ size: 'x'|'m'|'s'|'n', training: 'obj365'|'obj2coco'|'coco', tier: 'best'|'light'|'mobile'|'alt',
+   *   mobileDevice?: 'webgpu'|'wasm', revision: string, downloadMB: { webgpu: number, wasm: number },
+   *   ap: number, note?: string, released?: string, threshold?: number }} options
+   *   ap：官方公布的 AP（Objects365 版是完整驗證集的 APval）；
+   *   threshold：畫面上預設的信心門檻（0～1）。D-FINE-N 給的分數普遍偏低——實測同一張街景照片上，清楚的行人、紅綠燈
+   *   只有 55～59%，D-FINE-S 是 90% 以上——用 50% 會漏掉一半以上，所以它預設 35%
+   * @returns {object} MODELS 的一項
+   */
+  function dfine({ size, training, tier, mobileDevice, revision, downloadMB, ap, note = '', released = '2024-10', threshold = 0.5 }) {
+    const train = DFINE_TRAINING[training];
+    const repo = `onnx-community/dfine_${size}_${training}-ONNX`;
+    return {
+      key: `dfine-${size}-${training}`,
+      capability: 'detect',
+      tier,
+      ...(mobileDevice ? { mobileDevice } : {}),
+      classes: train.classes,
+      threshold,
+      name: `D-FINE-${size.toUpperCase()} · ${train.classes} 類`,
+      variant: note ? `${train.text}；${note}` : train.text,
+      repo,
+      revision,
+      dtype: { webgpu: 'fp32', wasm: 'q8' },
+      downloadMB,
+      score: { benchmark: train.benchmark, metric: 'AP', value: ap },
+      released,
+      license: train.license,
+      sources: [
+        { label: 'D-FINE 論文 arXiv:2410.13842', url: 'https://arxiv.org/abs/2410.13842' },
+        { label: 'D-FINE 官方 GitHub（分數表）', url: 'https://github.com/Peterande/D-FINE' },
+        { label: 'ONNX 權重（Hugging Face）', url: `https://huggingface.co/${repo}` },
+      ],
+    };
+  }
+
   /**
    * revision：Hugging Face 上的 commit。所有檔案（模型、processor、tokenizer）都從這個 commit 下載，
    * 對方之後在 main 重新匯出也不會在背後換掉我們實測過的檔案。
    */
   const MODELS = deepFreeze([
-    {
-      key: 'dfine-x-obj2coco',
-      capability: 'detect',
+    dfine({
+      size: 'x',
+      training: 'obj365',
       tier: 'best',
-      name: 'D-FINE-X',
-      variant: 'Objects365 預訓練 → COCO 微調',
-      repo: 'onnx-community/dfine_x_obj2coco-ONNX',
-      revision: '4d3a85a6c29f55a5346fabaf9728f5f3751f947a',
-      dtype: { webgpu: 'fp32', wasm: 'q8' },
-      downloadMB: { webgpu: 251, wasm: 65 },
-      score: { benchmark: 'COCO val2017', metric: 'AP', value: 59.3 },
+      revision: '8b0ccdfc94d2a405acaaeceade13b6d2b4fccd16',
+      downloadMB: { webgpu: 252, wasm: 65 },
+      ap: 49.5,
       released: '2024-10（ICLR 2025 Spotlight）',
-      license: 'Apache-2.0；Objects365 預訓練權重另受該資料集條款約束',
-      sources: [
-        { label: 'D-FINE 論文 arXiv:2410.13842', url: 'https://arxiv.org/abs/2410.13842' },
-        { label: 'D-FINE 官方 GitHub（obj2coco 分數表）', url: 'https://github.com/Peterande/D-FINE' },
-        { label: 'ONNX 權重（Hugging Face）', url: 'https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX' },
-      ],
-    },
-    {
-      key: 'dfine-m-obj2coco',
-      capability: 'detect',
-      tier: 'light',
-      name: 'D-FINE-M',
-      variant: 'Objects365 預訓練 → COCO 微調',
-      repo: 'onnx-community/dfine_m_obj2coco-ONNX',
-      revision: 'a2e1133c83887da7d5a000a025594b9d69fef5c2',
-      dtype: { webgpu: 'fp32', wasm: 'q8' },
-      downloadMB: { webgpu: 79, wasm: 21 },
-      score: { benchmark: 'COCO val2017', metric: 'AP', value: 55.1 },
-      released: '2024-10',
-      license: 'Apache-2.0；Objects365 預訓練權重另受該資料集條款約束',
-      sources: [
-        { label: 'D-FINE 官方 GitHub', url: 'https://github.com/Peterande/D-FINE' },
-        { label: 'ONNX 權重（Hugging Face）', url: 'https://huggingface.co/onnx-community/dfine_m_obj2coco-ONNX' },
-      ],
-    },
-    {
-      // 手機版（有顯示卡的 iPhone／iPad）：計算量 25 GFLOPs，約 D-FINE-M（57）的一半，fp32 檔案也只有一半
-      key: 'dfine-s-obj2coco',
-      capability: 'detect',
+    }),
+    dfine({ size: 'm', training: 'obj365', tier: 'light', revision: 'f78e69849ffb6dfacbc648b61a11b3af83a06204', downloadMB: { webgpu: 79, wasm: 21 }, ap: 38.6 }),
+    // 手機版（有顯示卡）：計算量 25 GFLOPs，約 D-FINE-M（57）的一半，fp32 檔案也只有一半
+    dfine({
+      size: 's',
+      training: 'obj365',
       tier: 'mobile',
       mobileDevice: 'webgpu',
-      name: 'D-FINE-S',
-      variant: 'Objects365 預訓練 → COCO 微調；手機用顯示卡時的預設',
-      repo: 'onnx-community/dfine_s_obj2coco-ONNX',
-      revision: 'f69c4ca98cba7ca58aa15b3d4600867808fecf1b',
-      dtype: { webgpu: 'fp32', wasm: 'q8' },
+      revision: 'a61e4cdfe4f9d3188a305d91e37dbf38688ffbb8',
       downloadMB: { webgpu: 42, wasm: 11 },
-      score: { benchmark: 'COCO val2017', metric: 'AP', value: 50.7 },
-      released: '2024-10',
-      license: 'Apache-2.0；Objects365 預訓練權重另受該資料集條款約束',
-      sources: [
-        { label: 'D-FINE 官方 GitHub（Objects365+COCO 表）', url: 'https://github.com/Peterande/D-FINE' },
-        { label: 'ONNX 權重（Hugging Face）', url: 'https://huggingface.co/onnx-community/dfine_s_obj2coco-ONNX' },
-      ],
-    },
-    {
-      // 手機版（只能用 CPU 的 iPhone／iPad，或在顯示卡上被系統關掉過）：計算量 7 GFLOPs，約 D-FINE-M 的八分之一
-      key: 'dfine-n-coco',
-      capability: 'detect',
+      ap: 31.0,
+      note: '手機用顯示卡時的預設',
+    }),
+    // 手機版（只能用 CPU，或在顯示卡上被系統關掉過）：計算量 7 GFLOPs，約 D-FINE-M 的八分之一；官方沒有 Objects365 版
+    dfine({
+      size: 'n',
+      training: 'coco',
       tier: 'mobile',
       mobileDevice: 'wasm',
-      name: 'D-FINE-N',
-      variant: '只用 COCO 訓練；手機只用 CPU 時的預設',
-      repo: 'onnx-community/dfine_n_coco-ONNX',
       revision: '380d2839c327efaf65dd0fe0c2c10ab7fadd5473',
-      dtype: { webgpu: 'fp32', wasm: 'q8' },
       downloadMB: { webgpu: 15, wasm: 5 },
-      score: { benchmark: 'COCO val2017', metric: 'AP', value: 42.8 },
-      released: '2024-10',
-      license: 'Apache-2.0',
-      sources: [
-        { label: 'D-FINE 官方 GitHub（COCO 表）', url: 'https://github.com/Peterande/D-FINE' },
-        { label: 'ONNX 權重（Hugging Face）', url: 'https://huggingface.co/onnx-community/dfine_n_coco-ONNX' },
-      ],
-    },
+      ap: 42.8,
+      note: '手機只用 CPU 時的預設',
+      threshold: 0.35,
+    }),
+    // 只需要 COCO 80 類的人用：COCO 上的分數比 365 類版高（兩個資料集的 AP 不能互相比較）
+    dfine({
+      size: 'x',
+      training: 'obj2coco',
+      tier: 'alt',
+      revision: '4d3a85a6c29f55a5346fabaf9728f5f3751f947a',
+      downloadMB: { webgpu: 251, wasm: 65 },
+      ap: 59.3,
+      note: 'COCO 80 類上分數最高',
+      released: '2024-10（ICLR 2025 Spotlight）',
+    }),
+    dfine({ size: 'm', training: 'obj2coco', tier: 'alt', revision: 'a2e1133c83887da7d5a000a025594b9d69fef5c2', downloadMB: { webgpu: 79, wasm: 21 }, ap: 55.1 }),
     {
       key: 'owlv2-l14-stft',
       capability: 'find',
@@ -483,19 +501,20 @@
   /**
    * @param {string} capability
    * @param {{ constrained?: boolean, appleMobile?: boolean, mobileGpu?: boolean }} [options]
-   *   constrained：資源有限的裝置（見 isConstrainedDevice）預設用輕量版；
-   *   appleMobile：iPhone／iPad，有手機版的能力改用手機版——mobileGpu（可以用顯示卡）時用給顯示卡的那個，否則用給 CPU 的那個
+   *   constrained／appleMobile：手機、平板或記憶體少的電腦——有手機版的能力用手機版（mobileGpu：可以用顯示卡時
+   *   用給顯示卡的那個，否則用給 CPU 的那個），沒有手機版的能力用輕量版
    * @returns {object} 該能力的預設模型
    */
   function defaultModel(capability, { constrained = false, appleMobile = false, mobileGpu = false } = {}) {
-    if (appleMobile) {
+    const limited = constrained || appleMobile;
+    if (limited) {
       const wanted = mobileGpu ? 'webgpu' : 'wasm';
       const mobile = modelsFor(capability).find((m) => m.tier === 'mobile' && m.mobileDevice === wanted);
       if (mobile) {
         return mobile;
       }
     }
-    const tier = constrained || appleMobile ? 'light' : 'best';
+    const tier = limited ? 'light' : 'best';
     const found = modelsFor(capability).find((m) => m.tier === tier);
     if (!found) {
       throw new Error(`找不到「${capability}」的模型設定`);

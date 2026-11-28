@@ -23,7 +23,7 @@
 (function (root) {
   'use strict';
 
-  const { catalog, detr, labels, pixels, prompts, zeroshot } = root.VisionCore;
+  const { catalog, detr, labels, pacing, pixels, prompts, zeroshot } = root.VisionCore;
 
   const { RUNTIME } = catalog;
   const CONSENT_REQUIRED = 'CONSENT_REQUIRED';
@@ -75,14 +75,15 @@
 
   /**
    * 這台裝置的情況，開頁時判斷一次（model-picker、main、hero 共用）：
-   *  - constrained：手機、平板或記憶體 4 GB 以下 → 每個分頁預設輕量版、一次只留一個模型、啟用「上次跳掉」保護。
+   *  - constrained：手機、平板或記憶體 4 GB 以下 → 預設手機版或輕量版、一次只留一個模型、啟用「上次跳掉」保護。
    *  - appleMobile：iPhone、iPad → 只有給顯示卡用的手機版（D-FINE-S）能用顯示卡（在背景執行緒裡），其他模型一律用 CPU。
-   *  - mobileGpu：iPhone／iPad 的物件偵測可以在背景執行緒用顯示卡 → 預設 D-FINE-S，否則預設計算量最小的 D-FINE-N。
+   *  - mobileGpu：這台資源有限的裝置的物件偵測可以用顯示卡（iPhone／iPad 還要背景執行緒能用）
+   *    → 預設認得 365 類的 D-FINE-S，否則預設計算量最小的 D-FINE-N。
    */
   const deviceProfile = Object.freeze({
     constrained: constrainedDevice,
     appleMobile: appleMobileDevice,
-    mobileGpu: appleMobileDevice && detectWorkerReady && workerGpuAllowed,
+    mobileGpu: constrainedDevice && workerGpuAllowed && (detectWorkerReady || !appleMobileDevice),
   });
 
   /** @param {object} spec @returns {boolean} 這個模型在專用的背景執行緒裡執行 */
@@ -95,6 +96,10 @@
     const effectiveGpu = usesDetectWorker(spec) ? (workerGpuAllowed ? 'webgpu' : 'none') : gpu;
     return catalog.deviceFor(spec, effectiveGpu, { appleMobile: deviceProfile.appleMobile });
   }
+
+  /** 攝影機畫面最常見的長寬比（寬 ÷ 高）：手機直拿、橫拿或電腦的攝影機。暖機時還沒有畫面，先用它猜。 */
+  const PORTRAIT_ASPECT = 9 / 16;
+  const LANDSCAPE_ASPECT = 16 / 9;
 
   const cache = new Map();
   const approved = new Set();
@@ -322,11 +327,9 @@
     }
     const task = catalog.findCapability(spec.capability).task;
     if (task === 'detr') {
-      const [processor, model] = await Promise.all([
-        hf.AutoProcessor.from_pretrained(spec.repo, pinned),
-        hf.AutoModelForObjectDetection.from_pretrained(spec.repo, options),
-      ]);
-      return { processor, model, dispose: () => model.dispose() };
+      // 不載入函式庫的前處理：它固定把影像縮成 640，這裡要能用比較小的輸入（detect() 自己轉成模型要的格式）
+      const model = await hf.AutoModelForObjectDetection.from_pretrained(spec.repo, options);
+      return { model, dispose: () => model.dispose() };
     }
     if (task === 'embedding') {
       const [processor, model] = await Promise.all([
@@ -408,6 +411,12 @@
           device,
           urls: verifiedUrls,
           ortVersion: RUNTIME.ortVersion,
+          // 用攝影機一開始會用的輸入大小暖機，打開攝影機時第一張就能馬上出結果
+          // （畫面的比例先照螢幕現在是直的還是橫的猜；猜錯只是第一張慢一點）
+          warmSize: pacing.inputSize(
+            pacing.initialSide({ constrained: deviceProfile.constrained, device }),
+            root.innerHeight > root.innerWidth ? PORTRAIT_ASPECT : LANDSCAPE_ASPECT,
+          ),
           onProgress: (percent) => progressListener({ key: spec.key, name: spec.name, percent }),
           // 背景執行緒出錯或被系統停掉：從快取拿掉，下次辨識時重新建立
           onDead: () => forget(spec.key),
@@ -552,25 +561,35 @@
   }
 
   /**
+   * @param {string} key
+   * @param {CanvasImageSource} source
+   * @param {{ maxBoxes: number, minScore: number, size?: { width: number, height: number } }} options
+   *   size：把影像縮成多大交給模型（寬高都是 32 的倍數）。預設是模型原本的 640×640，最準；
+   *   攝影機連續辨識時 mode-detect 會傳比較小、長寬比照畫面的大小（見 js/core/pacing.js 的 inputSize）
    * @returns {Promise<{ class: string, score: number, bbox: number[] }[]>} 與舊版 COCO-SSD 相同的格式
    */
-  async function detect(key, source, { maxBoxes, minScore }) {
+  async function detect(key, source, { maxBoxes, minScore, size = pacing.FULL_SIZE }) {
     const loaded = await load(key);
     const { width, height } = sourceSize(source);
-    const frame = root.VisionApp.detectClient.squareFrame(source, { width, height }, { readBack: !detectWorkerReady });
+    const frame = root.VisionApp.detectClient.modelFrame(source, { width, height }, { readBack: !loaded.worker, size });
     let output;
     if (loaded.worker) {
       output = await loaded.run(await createImageBitmap(frame));
     } else {
       const hf = await library();
-      const result = await loaded.model(await loaded.processor(hf.RawImage.fromCanvas(frame)));
+      const { data } = frame.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, size.width, size.height);
+      // D-FINE 的前處理只有縮放與乘 1/255（不正規化、不補邊），自己做就能用任意輸入大小
+      const planar = pixels.rgbaToPlanar(data, size.width, size.height, pixels.UNIT_SCALE);
+      const input = new hf.Tensor('float32', planar, [1, 3, size.height, size.width]);
+      const result = await loaded.model({ pixel_values: input });
       output = { logits: result.logits.data, boxes: result.pred_boxes.data, dims: result.logits.dims };
     }
     const id2label = loaded.worker ? loaded.id2label : loaded.model.config.id2label;
     const [, numQueries, numClasses] = output.dims;
-    // D-FINE 的框是相對於輸入影像的比例（0～1）；輸入是把原圖拉伸成 640×640，所以直接乘上原圖寬高就是原圖座標
+    // D-FINE 的框是相對於輸入影像的比例（0～1）；輸入是把整張原圖縮放成那個大小，所以直接乘上原圖寬高就是原圖座標
     return detr
       .decode({ logits: output.logits, boxes: output.boxes, numQueries, numClasses, width, height, maxResults: maxBoxes, minScore })
+      .filter((d) => !labels.isPlaceholderLabel(id2label[d.classIndex]))
       .map((d) => ({ class: labels.canonicalLabel(id2label[d.classIndex]), score: d.score, bbox: d.bbox }));
   }
 

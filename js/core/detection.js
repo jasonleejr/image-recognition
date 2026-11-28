@@ -92,9 +92,6 @@
     return `${Math.round(safe * 100)}%`;
   }
 
-  /** 兩個框重疊至少這麼多（IoU），才當成同一個物體。 */
-  const GLIDE_MATCH_IOU = 0.2;
-
   /**
    * 兩個 [x, y, w, h] 框的 IoU（交集面積 ÷ 聯集面積）。
    * @param {number[]} a
@@ -109,62 +106,35 @@
     return union > 0 ? overlap / union : 0;
   }
 
-  /** 舊框與新框配對：同類別、重疊夠多的先配，IoU 高的優先，每個框最多配一次。 @returns {Map<number, number>} 新框索引 → 舊框索引 */
-  function matchBoxes(from, to) {
-    const pairs = [];
-    to.forEach((next, i) => {
-      from.forEach((prev, j) => {
-        const overlap = next.class === prev.class ? boxIou(prev.bbox, next.bbox) : 0;
-        if (overlap >= GLIDE_MATCH_IOU) {
-          pairs.push({ i, j, overlap });
-        }
-      });
-    });
-    pairs.sort((p, q) => q.overlap - p.overlap);
-    const usedFrom = new Set();
-    const matches = new Map();
-    pairs.forEach(({ i, j }) => {
-      if (!matches.has(i) && !usedFrom.has(j)) {
-        matches.set(i, j);
-        usedFrom.add(j);
-      }
-    });
-    return matches;
-  }
+  /** 兩個框重疊到這個程度（IoU），就當成是同一個物體被框了兩次。 */
+  const DUPLICATE_IOU = 0.85;
 
   /**
-   * 攝影機畫面上，讓框從上一次的位置平滑地滑到這一次的位置，而不是每辨識完一次就跳過去。
-   * 同類別而且重疊的框視為同一個物體；新出現的框直接出現，消失的框直接拿掉。
-   * @param {{ class: string, score: number, bbox: number[] }[]} from 目前畫在畫面上的框
-   * @param {{ class: string, score: number, bbox: number[] }[]} to 最新的辨識結果
-   * @param {number} t 0～1：滑了多少（超出範圍會夾住）；用先快後慢的曲線
-   * @returns {ReadonlyArray<{ class: string, score: number, bbox: number[] }>}
+   * 拿掉重複的框：幾乎完全重疊的只留分數最高的那一個，不分類別。
+   * Objects365 的類別有上下位關係（汽車／跑車／休旅車、鞋子／運動鞋），同一個物體常被兩個類別各框一次；
+   * D-FINE 這類模型又沒有去重複的步驟。只是部分重疊的（坐在車裡的人、並排的東西）不受影響。
+   * @param {Detection[]} detections
+   * @param {number} [minIou] 重疊多少才算重複
+   * @returns {Detection[]} 依分數由高到低
    */
-  function glideDetections(from, to, t) {
-    const clamped = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 1;
-    const eased = 1 - (1 - clamped) ** 3;
-    const matches = matchBoxes(from, to);
-    return Object.freeze(
-      to.map((next, i) => {
-        if (!matches.has(i)) {
-          return Object.freeze({ ...next });
-        }
-        const prev = from[matches.get(i)];
-        const bbox = next.bbox.map((value, k) => prev.bbox[k] + (value - prev.bbox[k]) * eased);
-        return Object.freeze({ ...next, bbox });
-      }),
-    );
+  function suppressDuplicates(detections, minIou = DUPLICATE_IOU) {
+    if (!Array.isArray(detections)) {
+      return [];
+    }
+    return [...detections]
+      .sort((a, b) => b.score - a.score)
+      .reduce((kept, d) => (kept.some((k) => boxIou(k.bbox, d.bbox) >= minIou) ? kept : [...kept, d]), []);
   }
 
   return Object.freeze({
     filterDetections,
+    suppressDuplicates,
     countByClass,
     summarizeCounts,
     mirrorBox,
     colorForLabel,
     formatPercent,
     boxIou,
-    glideDetections,
     EMPTY_SUMMARY,
   });
 });

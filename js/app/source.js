@@ -8,7 +8,7 @@
 
   const VIDEO_CONSTRAINTS = Object.freeze({ width: { ideal: 1280 }, height: { ideal: 720 } });
   const HAVE_CURRENT_DATA = 2;
-  const EMPTY_STATE = Object.freeze({ kind: 'none', stream: null, image: null, label: '' });
+  const EMPTY_STATE = Object.freeze({ kind: 'none', stream: null, image: null, label: '', facing: '' });
 
   function stopTracks(stream) {
     stream.getTracks().forEach((track) => track.stop());
@@ -55,20 +55,23 @@
       });
     }
 
-    function requestStream(deviceId) {
+    function requestStream(deviceId, facing) {
       const constraints = deviceId
         ? { ...VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } }
-        : { ...VIDEO_CONSTRAINTS, facingMode: 'user' };
+        : { ...VIDEO_CONSTRAINTS, facingMode: facing };
       return navigator.mediaDevices.getUserMedia({ video: constraints, audio: false }).catch((error) => {
         throw new Error(media.cameraErrorMessage(error));
       });
     }
 
     /**
-     * @param {string} [deviceId] 指定攝影機；不指定時優先使用前鏡頭
+     * @param {string} [deviceId] 指定攝影機；不指定時依 facing 選前鏡頭或後鏡頭
+     * @param {{ facing?: 'user'|'environment', releaseFirst?: boolean }} [options]
+     *   facing：'user' 前鏡頭（對著自己）、'environment' 後鏡頭（對著眼前的東西）；只是偏好，沒有那一顆就用有的；
+     *   releaseFirst：先關掉目前的攝影機再開新的（切換前後鏡頭時用：iPhone 不能同時開兩個鏡頭）
      * @returns {Promise<boolean>} true：攝影機已啟用；false：啟動途中來源已被換掉，這次啟動作廢
      */
-    async function startCamera(deviceId) {
+    async function startCamera(deviceId, { facing = 'user', releaseFirst = false } = {}) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('這個瀏覽器無法使用攝影機，請改用最新版的 Chrome、Edge 或 Firefox。');
       }
@@ -76,7 +79,10 @@
       const mine = generation;
       const isStale = () => mine !== generation;
 
-      const stream = await requestStream(deviceId);
+      if (releaseFirst) {
+        release();
+      }
+      const stream = await requestStream(deviceId, facing);
       if (isStale()) {
         stopTracks(stream);
         return false;
@@ -97,7 +103,10 @@
         stopTracks(stream);
         return false;
       }
-      state = { kind: 'camera', stream, image: null, label: '攝影機' };
+      // 實際拿到的是哪一顆鏡頭（電腦的攝影機多半不回報；指定了裝置時也不猜）
+      const track = stream.getVideoTracks()[0];
+      const reported = track && track.getSettings ? track.getSettings().facingMode : '';
+      state = { kind: 'camera', stream, image: null, label: '攝影機', facing: reported || (deviceId ? '' : facing) };
       watchForDisconnect(stream);
       return true;
     }
@@ -109,7 +118,7 @@
     function useImage(image, name) {
       generation += 1;
       release();
-      state = { kind: 'image', stream: null, image, label: `圖片：${name}` };
+      state = { kind: 'image', stream: null, image, label: `圖片：${name}`, facing: '' };
     }
 
     /** @returns {HTMLVideoElement | HTMLImageElement | null} */
@@ -163,6 +172,8 @@
       currentDeviceId,
       kind: () => state.kind,
       label: () => state.label,
+      /** @returns {''|'user'|'environment'} 目前攝影機是前鏡頭還是後鏡頭；不知道就是空字串 */
+      facing: () => state.facing,
     });
   }
 

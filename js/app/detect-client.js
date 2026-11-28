@@ -10,26 +10,28 @@
   const RUN_TIMEOUT_MS = 45000;
   /** 模型已經釋放（例如攝影機開著時換了模型）：不是錯誤，主迴圈下一格會用新的模型。 */
   const MODEL_RELEASED = 'MODEL_RELEASED';
-  const INPUT_SIDE = 640; // D-FINE 的前處理固定縮成 640×640、不保留長寬比（preprocessor_config.json）
   let frameCanvas = null;
 
   /**
-   * 把影像直接畫成 D-FINE 要的 640×640：讀出來的資料只有 1280×720 原圖的約 44%，函式庫也不必再縮一次，
-   * 主執行緒的負擔變小，攝影機畫面比較順。
+   * 把影像直接畫成模型要的大小（拉伸到剛好填滿，和 D-FINE 訓練時的前處理一樣）：
+   * 讀出來的資料比 1280×720 的原圖少很多，主執行緒的負擔變小，攝影機畫面比較順。
    * @param {CanvasImageSource} source
-   * @param {{ width: number, height: number }} size 影像原本的寬高
-   * @param {{ readBack: boolean }} options readBack：之後要從畫布讀像素（在主執行緒推論時）；
+   * @param {{ width: number, height: number }} sourceSize 影像原本的寬高
+   * @param {{ readBack: boolean, size: { width: number, height: number } }} options size：這次交給模型的寬高
+   *   （見 js/core/pacing.js 的 inputSize）；readBack：之後要從畫布讀像素（在主執行緒推論時）；
    *   交給背景執行緒時只做 createImageBitmap，畫布留在顯示卡上比較快
    * @returns {HTMLCanvasElement}
    */
-  function squareFrame(source, { width, height }, { readBack }) {
+  function modelFrame(source, sourceSize, { readBack, size }) {
     if (!frameCanvas) {
       frameCanvas = document.createElement('canvas');
-      frameCanvas.width = INPUT_SIDE;
-      frameCanvas.height = INPUT_SIDE;
+    }
+    if (frameCanvas.width !== size.width || frameCanvas.height !== size.height) {
+      frameCanvas.width = size.width;
+      frameCanvas.height = size.height;
     }
     const context = frameCanvas.getContext('2d', { willReadFrequently: readBack });
-    context.drawImage(source, 0, 0, width, height, 0, 0, INPUT_SIDE, INPUT_SIDE);
+    context.drawImage(source, 0, 0, sourceSize.width, sourceSize.height, 0, 0, size.width, size.height);
     return frameCanvas;
   }
 
@@ -39,14 +41,15 @@
    *   device: 'webgpu'|'wasm',
    *   urls: { library: string, wasmPaths: { mjs: string, wasm: string } },
    *   ortVersion: string,
+   *   warmSize: { width: number, height: number },
    *   onProgress: (percent: number) => void,
    *   onDead: () => void,
-   * }} options device 是想要用的裝置；顯示卡不能用時執行緒會自己改用 CPU。urls 是 models.js 依 SRI 驗證過的 blob 網址；
+   * }} options warmSize：攝影機一開始會用的輸入大小，執行緒用它暖機；device 是想要用的裝置；顯示卡不能用時執行緒會自己改用 CPU。urls 是 models.js 依 SRI 驗證過的 blob 網址；
    *   onDead：準備好之後執行緒出錯或沒有回應、已經結束掉，models.js 要把它從快取拿掉，下次重新建立
    * @returns {Promise<{ worker: true, run: (bitmap: ImageBitmap) => Promise<{ logits: Float32Array, boxes: Float32Array, dims: number[] }>,
    *   id2label: Object<string, string>, device: 'webgpu'|'wasm', dispose: () => Promise<void> }>}
    */
-  async function create({ spec, device, urls, ortVersion, onProgress, onDead }) {
+  async function create({ spec, device, urls, ortVersion, warmSize, onProgress, onDead }) {
     const worker = new Worker(WORKER_URL, { type: 'module' });
     const pending = new Map();
     let nextId = 1;
@@ -109,6 +112,7 @@
       revision: spec.revision,
       dtype: spec.dtype,
       device,
+      warmSize,
     });
     let info;
     try {
@@ -120,7 +124,7 @@
     }
     isReady = true;
 
-    /** @param {ImageBitmap} bitmap 640×640，所有權轉移給執行緒 */
+    /** @param {ImageBitmap} bitmap 寬高就是這次的輸入大小；所有權轉移給執行緒 */
     function run(bitmap) {
       if (!alive) {
         bitmap.close();
@@ -158,5 +162,5 @@
     return { worker: true, run, id2label: info.id2label, device: info.device, dispose };
   }
 
-  root.VisionApp = Object.assign({}, root.VisionApp, { detectClient: Object.freeze({ create, squareFrame, isReleasedError: (error) => Boolean(error) && error.code === MODEL_RELEASED }) });
+  root.VisionApp = Object.assign({}, root.VisionApp, { detectClient: Object.freeze({ create, modelFrame, isReleasedError: (error) => Boolean(error) && error.code === MODEL_RELEASED }) });
 })(self);

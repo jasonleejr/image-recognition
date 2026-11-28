@@ -8,7 +8,7 @@
   const { catalog } = root.VisionCore;
   const { ui } = root.VisionApp;
 
-  const TIER_TEXT = Object.freeze({ best: '預設（最強）', light: '輕量', mobile: '手機（iPhone／iPad）' });
+  const TIER_TEXT = Object.freeze({ best: '預設（最強）', light: '輕量', mobile: '手機、平板', alt: '替代（只認 80 類）' });
 
   function link(source) {
     return ui.el('a', { text: source.label, attrs: { href: source.url, target: '_blank', rel: 'noopener noreferrer' } });
