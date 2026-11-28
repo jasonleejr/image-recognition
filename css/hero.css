@@ -1,0 +1,512 @@
+/*
+ * 導覽列、開頭（大標題＋辨識掃描場）、五個模式捷徑、頁尾。
+ * 掃描場的動畫在 js/app/hero.js；這裡只負責外框、格線與四角讀數。
+ */
+
+/* ============ 導覽列（固定在上方，半透明） ============ */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--frost);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: var(--content);
+  min-height: 56px;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+/* 品牌靠左，導覽連結與狀態列一起靠右（手機上連結藏起來，狀態列照樣靠右） */
+.brand {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+}
+
+.brand-icon {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: square;
+}
+
+.brand-icon path:last-child {
+  stroke: var(--violet);
+}
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.build {
+  padding: 2px 8px;
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-pill);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.topnav {
+  display: flex;
+  gap: var(--space-7);
+}
+
+.topnav a {
+  color: var(--ink-2);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  transition: color var(--duration-fast);
+}
+
+.topnav a:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+/* 用 block 而不是 flex：文字太長時才會出現「…」 */
+.status {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40vw;
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--plate-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: var(--space-2);
+  border-radius: 50%;
+  background: var(--ink-3);
+  vertical-align: 1px;
+}
+
+.status[data-tone="busy"]::before {
+  background: var(--busy);
+  box-shadow: 0 0 10px var(--busy);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.status[data-tone="ready"] {
+  color: var(--ink);
+}
+
+.status[data-tone="ready"]::before {
+  background: var(--ok);
+  box-shadow: 0 0 10px var(--ok);
+}
+
+.status[data-tone="error"] {
+  color: var(--danger);
+}
+
+.status[data-tone="error"]::before {
+  background: var(--danger);
+}
+
+/* ============ 開頭 ============ */
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(56px, 8vw, 120px) var(--gutter) clamp(48px, 6vw, 88px);
+}
+
+/* 工程格線：越往右上越清楚，往外淡出 */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 64px 64px;
+  background-position: center top;
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 72% 38%, #000 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 75% 70% at 72% 38%, #000 20%, transparent 75%);
+}
+
+/* 掃描場後面的紫色光暈 */
+.hero::after {
+  content: "";
+  position: absolute;
+  top: -320px;
+  right: -260px;
+  z-index: -1;
+  width: 1000px;
+  height: 1000px;
+  background: radial-gradient(closest-side, rgba(128, 82, 255, 0.3), rgba(128, 82, 255, 0.07) 55%, transparent);
+  pointer-events: none;
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(32px, 5vw, 80px);
+  max-width: var(--content);
+  margin: 0 auto;
+}
+
+.hero-kicker {
+  margin-bottom: var(--space-6);
+}
+
+/* 字級以左欄放得下「看懂每一張影像。」八個字為準，不會在中間斷行 */
+.hero-title {
+  font-family: var(--font-display);
+  font-size: clamp(40px, 5.2vw - 4px, 80px);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+/* 第二行用白→紫→琥珀的漸層字；瀏覽器不支援時維持白字 */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .hero-accent {
+    background: linear-gradient(100deg, #ffffff 0%, #ddd2ff 28%, var(--violet) 64%, var(--amber) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}
+
+.hero-copy {
+  max-width: 34em;
+  margin: var(--space-7) 0 0;
+  color: var(--silver);
+  font-size: clamp(17px, 1rem + 0.35vw, 20px);
+  font-weight: 300;
+  line-height: 1.65;
+  text-wrap: pretty; /* 避免最後一行只剩一個字 */
+}
+
+.hero-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-7);
+  margin: 36px 0 0;
+}
+
+.text-link {
+  color: var(--ink);
+  font-size: var(--text-base);
+}
+
+.text-link::after {
+  content: " ›";
+  color: var(--amber);
+}
+
+/* 辨識掃描場的外框：黑色螢幕、細格線、四角讀數 */
+.hero-visual {
+  position: relative;
+  width: 100%;
+  max-height: 600px;
+  margin: 0;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: radial-gradient(circle at 50% 50%, rgba(128, 82, 255, 0.12), transparent 65%), #040406;
+  box-shadow: var(--sheen), 0 50px 140px -50px rgba(128, 82, 255, 0.55);
+}
+
+.hero-visual::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08)),
+    linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08));
+  background-size: 32px 32px, 32px 32px, 100% 1px, 1px 100%;
+  background-position: center, center, center, center;
+  background-repeat: repeat, repeat, no-repeat, no-repeat;
+  pointer-events: none;
+}
+
+.hero-visual canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hud {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.hud-tl {
+  top: 18px;
+  left: 20px;
+}
+
+.hud-tr {
+  top: 18px;
+  right: 20px;
+  color: var(--ink);
+}
+
+.hud-bl {
+  bottom: 18px;
+  left: 20px;
+}
+
+.hud-br {
+  right: 20px;
+  bottom: 18px;
+  color: var(--amber);
+}
+
+/* 示意動畫，不是攝影機畫面：用紫點，不用像「錄影中」的紅點 */
+.hud-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--violet);
+  box-shadow: 0 0 10px var(--violet);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* ============ 五個模式捷徑（像一排儀器面板上的按鍵） ============ */
+.mode-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  max-width: var(--content);
+  margin: clamp(48px, 6vw, 88px) auto 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-media);
+  background: var(--hairline); /* 1px 的間隙就是分隔線 */
+}
+
+.mode-strip li {
+  background: var(--void);
+}
+
+.mode-strip a {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  height: 100%;
+  padding: 22px 44px 24px 22px;
+  color: var(--ink);
+  transition: background var(--duration-normal) var(--ease-out);
+}
+
+.mode-strip a::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--violet);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--duration-normal) var(--ease-out);
+}
+
+.mode-strip a::after {
+  content: "→";
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  color: var(--ink-3);
+  transition: transform var(--duration-normal) var(--ease-out), color var(--duration-fast);
+}
+
+.mode-strip a:hover,
+.mode-strip a:focus-visible {
+  background: linear-gradient(180deg, rgba(128, 82, 255, 0.14), rgba(128, 82, 255, 0) 80%);
+  text-decoration: none;
+}
+
+.mode-strip a:focus-visible {
+  outline-offset: -3px;
+}
+
+.mode-strip a:hover::before,
+.mode-strip a:focus-visible::before {
+  transform: scaleX(1);
+}
+
+.mode-strip a:hover::after,
+.mode-strip a:focus-visible::after {
+  color: var(--violet-ink);
+  transform: translateX(4px);
+}
+
+.mode-no {
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.1em;
+}
+
+.mode-name {
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.mode-sub {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+/* ============ 頁尾 ============ */
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-6);
+  padding: var(--space-6) max(var(--gutter), calc((100% - var(--content)) / 2)) var(--space-8);
+  border-top: 1px solid var(--hairline);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* ============ 響應式 ============ */
+@media (max-width: 1060px) {
+  .mode-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .mode-strip li:last-child {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 900px) {
+  .hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 一欄時標題可以更大：寬度能放下「看懂每一張影像。」八個字就好 */
+  .hero-title {
+    font-size: clamp(34px, 11vw - 6px, 84px);
+  }
+
+  .hero-visual {
+    max-height: 480px;
+    aspect-ratio: 4 / 3;
+  }
+}
+
+@media (max-width: 760px) {
+  .topnav {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .topbar-inner {
+    gap: var(--space-3);
+    min-height: 52px;
+  }
+
+  .build {
+    display: none;
+  }
+
+  /* 手機上狀態列吃掉品牌名稱以外的所有空間，放不下的字顯示「…」 */
+  .status {
+    max-width: none;
+  }
+
+  .hero {
+    padding-top: 40px;
+  }
+
+  .hero-visual {
+    border-radius: var(--radius-media);
+  }
+
+  .hud {
+    font-size: 10px;
+  }
+
+  .hud-tl,
+  .hud-tr {
+    top: 12px;
+  }
+
+  .hud-bl,
+  .hud-br {
+    bottom: 12px;
+  }
+
+  .hud-tl,
+  .hud-bl {
+    left: 14px;
+  }
+
+  .hud-tr,
+  .hud-br {
+    right: 14px;
+  }
+
+  .mode-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mode-strip a {
+    padding: 18px 36px 20px 16px;
+  }
+
+  .mode-strip a::after {
+    top: 16px;
+    right: 14px;
+  }
+}

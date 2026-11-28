@@ -1,0 +1,203 @@
+/*
+ * 下方的兩個區塊：辨識紀錄、模型與資料來源（可展開），以及共用的表格樣式。
+ */
+
+.sheet {
+  padding: var(--section-gap) var(--gutter);
+  border-top: 1px solid var(--hairline);
+}
+
+.sheet > * {
+  max-width: var(--content);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-5);
+  margin-bottom: var(--space-7);
+}
+
+.sheet-title {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* 區塊大標題：大字、正常字重、字距收緊，靠尺寸而不是粗細分出層級 */
+.sheet-head h2 {
+  font-family: var(--font-display);
+  font-size: var(--text-section);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+}
+
+details > summary.sheet-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+details > summary.sheet-head::-webkit-details-marker {
+  display: none;
+}
+
+details > summary.sheet-head > * {
+  grid-column: 1;
+}
+
+details > summary.sheet-head .muted {
+  margin: 0;
+}
+
+/* 右側的「＋／−」：圓形金屬鈕 */
+details > summary.sheet-head::after {
+  content: "+";
+  display: grid;
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--hairline-2);
+  border-radius: 50%;
+  background: var(--plate);
+  box-shadow: var(--sheen);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 22px;
+  line-height: 1;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
+}
+
+details > summary.sheet-head:hover::after {
+  border-color: var(--violet);
+  background: var(--violet-wash);
+}
+
+details[open] > summary.sheet-head::after {
+  content: "−";
+}
+
+details[open] > summary.sheet-head {
+  margin-bottom: var(--space-6);
+}
+
+#sources-body {
+  margin-top: var(--space-5);
+  padding: var(--space-7);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--plate);
+  box-shadow: var(--sheen);
+}
+
+.sources h3 {
+  margin: var(--space-7) 0 10px;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+/* ============ 表格 ============ */
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+caption {
+  padding: var(--space-6) 0 10px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  text-align: left;
+}
+
+th {
+  padding: 10px var(--space-3);
+  border-bottom: 1px solid var(--hairline-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+  vertical-align: top;
+}
+
+tbody tr {
+  transition: background var(--duration-fast);
+}
+
+tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+td.num {
+  font-family: var(--font-mono);
+}
+
+.spec-table tr.is-best td:first-child {
+  box-shadow: inset 2px 0 0 var(--violet);
+}
+
+/* 能力、角色、分數這幾欄很短，不要被擠成直排（角色、分數只出現在 8 欄的「採用的模型」表） */
+.spec-table td:nth-child(1),
+.spec-table:has(th:nth-child(8)) td:nth-child(3),
+.spec-table:has(th:nth-child(8)) td:nth-child(4) {
+  white-space: nowrap;
+}
+
+.cell-sub {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+
+.source-list {
+  margin: 0;
+  padding-left: 1.1em;
+  font-size: 13px;
+}
+
+.source-list.inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-6);
+  padding-left: 0;
+  list-style: none;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  #sources-body {
+    padding: var(--space-5);
+    border-radius: 22px;
+  }
+
+  details > summary.sheet-head::after {
+    width: 40px;
+    height: 40px;
+  }
+}

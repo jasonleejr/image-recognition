@@ -1,0 +1,713 @@
+/*
+ * 工作台：模式分頁、影像畫面（四角對焦括號＋點陣底）、下載確認框、右側設定面板、信心度量表。
+ */
+
+.workbench {
+  padding: clamp(56px, 7vw, 104px) var(--gutter) var(--section-gap);
+  border-top: 1px solid var(--hairline);
+}
+
+.workbench-index {
+  justify-content: center;
+  margin-bottom: var(--space-6);
+  text-align: center;
+}
+
+/* ============ 分頁：膠囊形分段控制，選中的是白色膠囊 ============ */
+.tabs {
+  display: flex;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto var(--space-8);
+  padding: 5px;
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--plate);
+  box-shadow: var(--sheen);
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 18px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+
+.tab-no {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.tab:hover {
+  background: var(--plate-3);
+  color: var(--ink);
+}
+
+.tab[aria-selected="true"] {
+  background: var(--ink);
+  color: #000000;
+}
+
+.tab[aria-selected="true"] .tab-no {
+  color: var(--violet-deep);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  align-items: start;
+  gap: var(--space-5);
+  max-width: var(--content);
+  margin: 0 auto;
+}
+
+/* ============ 影像卡片 ============ */
+.viewer-card,
+.panel {
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--plate);
+  box-shadow: var(--sheen);
+}
+
+.viewer-card {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-3);
+}
+
+/* 影像區：黑色點陣底，四角有對焦括號 */
+.viewer {
+  --bracket: rgba(255, 255, 255, 0.55);
+  --arm: 26px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 440px;
+  padding: var(--space-8) var(--space-6);
+  overflow: hidden;
+  border: 1px solid #18181c;
+  border-radius: var(--radius-media);
+  background-color: #000000;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1.3px);
+  background-size: 22px 22px;
+  background-position: center;
+  transition: background-color var(--duration-normal);
+}
+
+.viewer::before {
+  content: "";
+  position: absolute;
+  inset: 14px;
+  z-index: 1;
+  background:
+    linear-gradient(var(--bracket), var(--bracket)) top left / var(--arm) 2px,
+    linear-gradient(var(--bracket), var(--bracket)) top left / 2px var(--arm),
+    linear-gradient(var(--bracket), var(--bracket)) top right / var(--arm) 2px,
+    linear-gradient(var(--bracket), var(--bracket)) top right / 2px var(--arm),
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / var(--arm) 2px,
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / 2px var(--arm),
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / var(--arm) 2px,
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / 2px var(--arm);
+  background-repeat: no-repeat;
+  pointer-events: none;
+  transition: inset var(--duration-normal) var(--ease-out);
+}
+
+/* 拖曳圖片進來時，括號變紫色並往內收 */
+.viewer.is-dragging {
+  --bracket: var(--violet);
+  background-color: rgba(128, 82, 255, 0.07);
+}
+
+.viewer.is-dragging::before {
+  inset: 26px;
+}
+
+/* 模型下載或載入中：一道紫色光帶由上往下掃 */
+body:has(#status[data-tone="busy"]) .viewer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 40%;
+  background: linear-gradient(to bottom, rgba(128, 82, 255, 0), rgba(128, 82, 255, 0.16) 85%, rgba(128, 82, 255, 0.85) 100%);
+  pointer-events: none;
+  animation: sweep 2.4s linear infinite;
+}
+
+@keyframes sweep {
+  from {
+    transform: translateY(-100%);
+  }
+
+  to {
+    transform: translateY(250%);
+  }
+}
+
+.viewer.is-flash #stage {
+  animation: flash 250ms ease-out;
+}
+
+@keyframes flash {
+  from {
+    filter: brightness(1.6);
+  }
+}
+
+#stage {
+  display: block;
+  max-width: 100%;
+  max-height: 68vh;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+}
+
+.placeholder {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  max-width: 28em;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.placeholder p {
+  margin: 0;
+}
+
+.placeholder-code {
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 184, 41, 0.45);
+  border-radius: var(--radius-plate);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.32em;
+}
+
+.placeholder-title {
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.placeholder strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.fps {
+  position: absolute;
+  top: 26px;
+  right: 30px;
+  z-index: 2;
+  padding: 4px 10px;
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-plate);
+  background: rgba(0, 0, 0, 0.78);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.fps:empty {
+  display: none;
+}
+
+/* 大型模型的下載確認：浮在影像區下方的黑色玻璃面板 */
+.gate {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  left: var(--space-5);
+  z-index: 3;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: var(--space-6);
+  border: 1px solid var(--hairline-2);
+  border-radius: 22px;
+  background: rgba(11, 11, 13, 0.92);
+  color: var(--ink);
+  box-shadow: var(--sheen), 0 30px 80px -20px rgba(0, 0, 0, 0.9);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  animation: rise var(--duration-normal) var(--ease-out);
+}
+
+/* 確認框出現時藏起「沒有影像輸入」提示，避免兩段文字疊在一起（保留它的高度，影像區不會跳動） */
+.viewer:has(> .gate:not([hidden])) > .placeholder {
+  visibility: hidden;
+}
+
+.gate-title {
+  margin: 0 0 6px;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.gate-text {
+  margin: 0 0 var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+/* CPU 很慢、或手機選了最強版：左邊加一條警示斜紋，和一般說明區分 */
+.gate-text[data-tone="warn"] {
+  position: relative;
+  padding-left: 18px;
+  color: var(--ink);
+}
+
+.gate-text[data-tone="warn"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 6px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(-45deg, var(--amber) 0 5px, #111114 5px 10px);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 14px var(--space-2) var(--space-1);
+}
+
+.toolbar-gap {
+  flex: 1 1 auto;
+}
+
+.toolbar .select {
+  width: auto;
+  max-width: 220px;
+}
+
+/* ============ 右側面板 ============ */
+.panel {
+  padding: var(--space-7);
+}
+
+.panel h2 {
+  display: grid;
+  gap: 6px;
+  margin-bottom: var(--space-6);
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* 面板標題上方的模式編號（裝飾，報讀軟體略過） */
+.panel h2::before {
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+}
+
+[data-panel="detect"] h2::before { content: "MODE 01"; content: "MODE 01" / ""; }
+[data-panel="find"] h2::before { content: "MODE 02"; content: "MODE 02" / ""; }
+[data-panel="classify"] h2::before { content: "MODE 03"; content: "MODE 03" / ""; }
+[data-panel="describe"] h2::before { content: "MODE 04"; content: "MODE 04" / ""; }
+[data-panel="custom"] h2::before { content: "MODE 05"; content: "MODE 05" / ""; }
+
+.panel h2 small {
+  color: var(--ink-2);
+  font-family: var(--font-text);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.panel h3 {
+  margin: var(--space-6) 0 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.field {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+
+.field label {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field output {
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.field-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.note {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.note[data-tone="warn"] {
+  color: var(--busy);
+}
+
+/* 模型規格列（評測／下載量／授權）：像儀器的讀數窗 */
+.spec {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3) 14px;
+  border: 1px solid var(--hairline);
+  border-left: 2px solid var(--amber);
+  border-radius: 10px;
+  background: #070709;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.spec-item {
+  display: grid;
+  grid-template-columns: 3em 1fr;
+  gap: var(--space-2);
+}
+
+.spec-key {
+  color: var(--ink-3);
+}
+
+.inline-form {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.muted {
+  margin: 0 0 var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.hint {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-field);
+  background: var(--plate-2);
+  font-size: var(--text-sm);
+}
+
+.summary {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.empty {
+  margin: var(--space-2) 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.swatch {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--swatch, var(--violet));
+  box-shadow: 0 0 8px var(--swatch, var(--violet));
+}
+
+.count-list,
+.class-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.count-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.count-item:last-child {
+  border-bottom: 0;
+}
+
+.count-name {
+  font-weight: 600;
+}
+
+.count-en {
+  flex: 1 1 auto;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.count-num {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.class-list {
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.class-row {
+  padding: var(--space-3) 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--plate-2);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast), background var(--duration-fast);
+}
+
+.class-row.is-collecting {
+  border-color: var(--violet);
+  background: var(--violet-wash);
+  box-shadow: 0 0 0 1px var(--violet), 0 0 32px -8px rgba(128, 82, 255, 0.75);
+}
+
+.class-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 10px;
+}
+
+.class-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.class-count {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.class-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 每個類別都有一顆「按住收集」：一整排實心紫太吵，平常是紫框，收集中才填滿 */
+.class-actions .btn.primary {
+  border-color: var(--violet);
+  background: transparent;
+  color: var(--violet-ink);
+  box-shadow: none;
+  touch-action: none; /* 不能讓手機把長按當成捲動或選字 */
+}
+
+.class-actions .btn.primary:hover:not(:disabled) {
+  background: var(--violet-wash);
+  box-shadow: none;
+}
+
+.class-row.is-collecting .class-actions .btn.primary {
+  background: var(--violet);
+  color: #ffffff;
+}
+
+/* ============ 信心度量表：分段式，像電平表 ============ */
+.bars {
+  display: grid;
+  gap: 10px;
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 9em) minmax(0, 1fr) 4.2em;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-sm);
+}
+
+.bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar-track {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--plate-3);
+}
+
+/* 每 9px 切一道縫，讓量表看起來是一格一格的 */
+.bar-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, transparent 0 7px, var(--plate) 7px 9px);
+  pointer-events: none;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--bar-color, #5c5c64);
+  transition: width var(--duration-normal) var(--ease-out);
+}
+
+.bar-value {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+.bar-row.is-top .bar-label {
+  font-weight: 600;
+}
+
+.bar-row.is-top .bar-fill {
+  background: var(--bar-color, var(--violet));
+  box-shadow: 0 0 14px var(--bar-color, var(--violet));
+}
+
+.bar-row.is-top .bar-value {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+/* ============ 響應式 ============ */
+@media (max-width: 1060px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr) 350px;
+  }
+}
+
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .viewer {
+    min-height: 300px;
+    padding: var(--space-6) var(--space-4);
+  }
+}
+
+@media (max-width: 600px) {
+  .tabs {
+    margin-bottom: var(--space-5);
+  }
+
+  .tab {
+    min-height: 40px;
+    padding: 10px 14px;
+  }
+
+  .tab-no {
+    display: none;
+  }
+
+  .viewer-card {
+    padding: var(--space-2);
+    border-radius: 22px;
+  }
+
+  .viewer {
+    --arm: 18px;
+    min-height: 260px;
+    border-radius: 16px;
+  }
+
+  .viewer::before {
+    inset: 10px;
+  }
+
+  .fps {
+    top: 18px;
+    right: 22px;
+  }
+
+  .toolbar .btn {
+    flex: 1 1 auto;
+  }
+
+  .toolbar-gap {
+    display: none;
+  }
+
+  /* 窄螢幕上確認框可能比影像區高：改成一般排版，影像區跟著變高，不會被切掉 */
+  .gate {
+    position: static;
+    width: 100%;
+    padding: 18px;
+    border-radius: 18px;
+  }
+
+  .viewer:has(> .gate:not([hidden])) > .placeholder {
+    display: none;
+  }
+
+  .panel {
+    padding: var(--space-5);
+    border-radius: 22px;
+  }
+}

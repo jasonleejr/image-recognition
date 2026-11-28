@@ -41,7 +41,7 @@ v2.0 把所有模型換成「目前能在瀏覽器執行、而且實際執行的
 - 瀏覽器回報的記憶體在 4 GB 以下（`navigator.deviceMemory`：只有 Chrome / Edge 提供、只在 `https://` 或 `localhost` 提供，
   而且會四捨五入、最多回報 8 GB。用區域網路的 `http://` 網址開啟時，只能靠前面幾項判斷）。
 
-判斷邏輯在 `js/core/catalog.js` 的 `isConstrainedDevice`，有單元測試。版面在手機（375 px）、平板（768 px）、桌機寬度都不會出現橫向捲動。
+判斷邏輯在 `js/core/catalog.js` 的 `isConstrainedDevice`，有單元測試。版面在小手機（320 px）、手機（375 px）、平板（768 px）、桌機寬度都不會出現橫向捲動。
 
 已驗證：在 Chromium 的手機模擬（Android、375×812）與平板模擬（768×1024）裡，版面正常，物件偵測輕量版可以正確辨識。
 尚未驗證：**實體手機與平板**（記憶體上限、速度、相機）。另外，相機與顯示卡加速只能在 `https://` 或 `localhost` 的網址使用，
@@ -202,18 +202,24 @@ v1.0（MobileNet）匯出的模型檔無法沿用，因為特徵向量完全不�
 
 ```
 index.html              頁面
-css/style.css           全部樣式（淺色 / 深色兩組設計變數）
+css/                    樣式（黑色儀器面板風格，只用系統內建字型）
+  style.css               設計變數、按鈕與表單、提示訊息
+  hero.css                導覽列、開頭與辨識掃描場、模式捷徑、頁尾
+  workbench.css           工作台：分頁、影像畫面、下載確認、設定面板、信心度量表
+  sheets.css              辨識紀錄、模型與資料來源、表格
 js/core/                純邏輯，不碰 DOM，可在 Node 測試
   catalog.js              模型目錄：repo、commit、精度、下載量、評測分數、來源、未採用的模型；CDN 程式檔的 SRI 雜湊
   detr.js                 D-FINE 輸出解碼（sigmoid + top-k）、座標轉換
   prompts.js              「中文=english」候選類別解析
   pixels.js               直接執行 ONNX 時的像素轉換、softmax、記憶體不足判斷
+  scanfield.js            開頭動畫的計算：可重現的亂數、點陣與網格、掃描光帶、鎖定框
   labels.js  detection.js  geometry.js  knn.js  history.js  metrics.js  media.js
 js/app/                 DOM 與模型整合
   models.js               以 SRI 驗證載入 Transformers.js 與 ONNX Runtime、各模型的 WebGPU/CPU 選擇、CPU 背景執行、下載確認、記憶體管理
   model-picker.js         各分頁的模型選單與規格列
   mode-detect.js  mode-find.js  mode-classify.js  mode-describe.js  mode-custom.js
   sources-panel.js        「模型與資料來源」表格
+  hero.js                 開頭的辨識掃描場動畫（畫面捲走或要求減少動態時停止）與模式捷徑
   ui.js  source.js  stage.js  history-panel.js  main.js
 tests/                  js/core 的單元測試（npm test）
 serve.py                start.bat 用的本機伺服器（多送 COOP / COEP 標頭）
