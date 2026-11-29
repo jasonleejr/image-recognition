@@ -1,6 +1,6 @@
 {
   "name": "vision-recognition-system",
-  "version": "2.2.0",
+  "version": "2.1.0",
   "description": "瀏覽器端影像辨識系統：物件偵測、用文字找物件、影像分類、自訂文字分類、自訂辨識（Transformers.js）",
   "private": true,
   "type": "commonjs",

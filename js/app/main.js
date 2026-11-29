@@ -506,7 +506,7 @@
     if (!link || !App.deviceProfile.constrained) {
       return;
     }
-    link.textContent = '在裝置上掃描';
+    link.textContent = '開啟攝影機掃描';
     link.addEventListener('click', (event) => {
       event.preventDefault();
       // 先把工作台捲到畫面上，關掉掃描畫面時就停在這裡
