@@ -49,7 +49,7 @@
    * @returns {Promise<{ worker: true, run: (bitmap: ImageBitmap) => Promise<{ logits: Float32Array, boxes: Float32Array, dims: number[] }>,
    *   id2label: Object<string, string>, device: 'webgpu'|'wasm', dispose: () => Promise<void> }>}
    */
-  async function create({ spec, device, urls, ortVersion, warmSize, onProgress, onDead }) {
+  async function create({ spec, device, urls, ortVersion, siteModelPath = '', warmSize, onProgress, onDead }) {
     const worker = new Worker(WORKER_URL, { type: 'module' });
     const pending = new Map();
     let nextId = 1;
@@ -110,6 +110,7 @@
       ortVersion,
       repo: spec.repo,
       revision: spec.revision,
+      siteModelPath,
       dtype: spec.dtype,
       device,
       warmSize,

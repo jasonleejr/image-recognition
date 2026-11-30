@@ -14,7 +14,8 @@
  * （只縮放、乘 1/255、不正規化、不補邊；2026-11-28 核對）。
  *
  * 訊息：
- *   收 init    { libraryUrl, wasmPaths, ortVersion, repo, revision, dtype, device, warmSize: { width, height } }
+ *   收 init    { libraryUrl, wasmPaths, ortVersion, repo, revision, siteModelPath, dtype, device, warmSize: { width, height } }
+ *             （siteModelPath：網站自己的模型資料夾網址，只有自己訓練的模型有；其他模型是空字串）
  *      → 送 progress { percent }（下載進度）、ready { device, id2label }（device 是實際使用的裝置）
  *   收 detect  { id, bitmap }（ImageBitmap 的寬高就是這次的輸入大小，都是 32 的倍數；轉移所有權）
  *      → 送 result { id, logits, boxes, dims }（模型原始輸出，主執行緒用 detr.decode 解碼）
@@ -63,15 +64,31 @@ async function loadLibrary({ libraryUrl, wasmPaths, ortVersion }) {
   return library;
 }
 
+/**
+ * 建立模型。siteModelPath 有值時是這個網站自己 models/ 資料夾裡的模型（自己訓練的）：
+ * 打開本機模型功能、只從那個網址下載，不經過 Hugging Face（這個執行緒只載入這一個模型，不必再關掉）。
+ */
+function buildModel({ repo, revision, siteModelPath }, options) {
+  if (siteModelPath) {
+    if (!/^https?:\/\//.test(siteModelPath)) {
+      throw new Error('模型資料夾的網址不正確');
+    }
+    hf.env.allowLocalModels = true;
+    hf.env.localModelPath = siteModelPath;
+    return hf.AutoModelForObjectDetection.from_pretrained(repo, { ...options, local_files_only: true });
+  }
+  return hf.AutoModelForObjectDetection.from_pretrained(repo, { ...options, revision });
+}
+
 /** 先試要求的裝置；顯示卡不能用或建立失敗時改用 CPU（D-FINE 在 CPU 上用 8-bit，檔案小很多）。 */
-async function createModel({ repo, revision, dtype, device }) {
+async function createModel(message) {
+  const { dtype, device } = message;
   const progress_callback = (info) => {
     if (info && info.status === 'progress_total' && Number.isFinite(info.progress)) {
       post({ type: 'progress', percent: info.progress });
     }
   };
-  const build = (target) =>
-    hf.AutoModelForObjectDetection.from_pretrained(repo, { revision, dtype: dtype[target], device: target, progress_callback });
+  const build = (target) => buildModel(message, { dtype: dtype[target], device: target, progress_callback });
   const wanted = device === 'webgpu' && (await gpuUsable()) ? 'webgpu' : 'wasm';
   try {
     return { created: await build(wanted), used: wanted };
@@ -124,11 +141,7 @@ async function init(message) {
     }
     // 顯示卡第一次執行就失敗（編譯失敗或顯示卡被重設）：在這個執行緒裡改用 CPU，畫面一樣不會卡
     await model.dispose();
-    model = await hf.AutoModelForObjectDetection.from_pretrained(message.repo, {
-      revision: message.revision,
-      dtype: message.dtype.wasm,
-      device: 'wasm',
-    });
+    model = await buildModel(message, { dtype: message.dtype.wasm, device: 'wasm' });
     await warmUp(warmSize);
     return { device: 'wasm', id2label: model.config.id2label };
   }

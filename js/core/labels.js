@@ -469,6 +469,21 @@
     'table tennis': '桌球',
   });
 
+  /**
+   * 自己訓練的模型用 Open Images 的類別名稱；COCO 與 Objects365 表裡已經有的（例如 Person、Laptop）直接沿用，
+   * 這裡只補名稱不同的 8 類。
+   */
+  const OPEN_IMAGES_LABELS_ZH = Object.freeze({
+    table: '桌子',
+    mug: '馬克杯',
+    'mobile phone': '手機',
+    'computer keyboard': '鍵盤',
+    'computer mouse': '滑鼠',
+    television: '電視',
+    footwear: '鞋子',
+    houseplant: '盆栽',
+  });
+
   /** Objects365 設定檔的第 0 類：佔位用，不是物件。 */
   const PLACEHOLDER_LABEL = 'none';
 
@@ -508,10 +523,8 @@
       return '';
     }
     const key = name.toLowerCase();
-    if (has(COCO_LABELS_ZH, key)) {
-      return COCO_LABELS_ZH[key];
-    }
-    return has(OBJECTS365_LABELS_ZH, key) ? OBJECTS365_LABELS_ZH[key] : name;
+    const table = [COCO_LABELS_ZH, OBJECTS365_LABELS_ZH, OPEN_IMAGES_LABELS_ZH].find((t) => has(t, key));
+    return table ? table[key] : name;
   }
 
   /**
@@ -537,6 +550,7 @@
   return Object.freeze({
     COCO_LABELS_ZH,
     OBJECTS365_LABELS_ZH,
+    OPEN_IMAGES_LABELS_ZH,
     LABEL_ALIASES,
     canonicalLabel,
     toChinese,

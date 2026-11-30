@@ -216,6 +216,34 @@
       released: '2024-10（ICLR 2025 Spotlight）',
     }),
     dfine({ size: 'm', training: 'obj2coco', tier: 'alt', revision: 'a2e1133c83887da7d5a000a025594b9d69fef5c2', downloadMB: { webgpu: 79, wasm: 21 }, ap: 55.1 }),
+    /**
+     * 自己從零訓練的模型（training/detector.py；隨機初始化，沒有用任何別人的預訓練權重；Kaggle 免費 GPU 訓練 6.7 小時）。
+     * 檔案放在這個網站自己的 models/ 資料夾（local: true），不經過 Hugging Face；資料夾名稱帶版本，
+     * 換新模型時換資料夾，瀏覽器快取不會拿到舊檔。輸出格式在匯出時換成和 D-FINE 一樣，沿用同一套解碼程式。
+     * 分數是在 Open Images 驗證集 1,255 張照片上、每張照片的 30 類都評的 mAP@0.5（比官方只評人工確認過的類別嚴格）；
+     * 和 D-FINE 的 AP 是不同資料集、不同算法，不能互相比較。
+     * threshold 0.3：同一批照片上 F1 最高的門檻（準確 47%、找到 40%；沒被標註的真實物體也算錯，實際準確率會高一些）。
+     */
+    {
+      key: 'own-detector-v2',
+      capability: 'detect',
+      tier: 'own',
+      classes: 30,
+      threshold: 0.3,
+      name: '自己訓練的模型 · 30 類',
+      variant: '從零訓練（隨機初始化），Open Images 30 類日常物品、5.2 萬張照片，輸入 416×416，165 萬個參數',
+      repo: 'own-detector-v2',
+      local: true,
+      dtype: { webgpu: 'fp32', wasm: 'fp32' },
+      downloadMB: { webgpu: 6.6, wasm: 6.6 },
+      score: { benchmark: 'Open Images val（1,255 張、30 類全評，本系統實測）', metric: 'mAP@0.5', value: 44.2 },
+      released: '2026-11',
+      license: 'MIT（訓練程式與權重）；訓練資料 Open Images 的標註為 CC BY 4.0',
+      sources: [
+        { label: '訓練程式（training/detector.py）', url: 'https://github.com/jasonleejr/image-recognition/tree/main/training' },
+        { label: 'Open Images 資料集', url: 'https://storage.googleapis.com/openimages/web/index.html' },
+      ],
+    },
     {
       key: 'owlv2-l14-stft',
       capability: 'find',

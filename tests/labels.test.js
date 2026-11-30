@@ -18,6 +18,15 @@ test('toChinese 將已知的英文類別翻成中文', () => {
   assert.equal(labels.toChinese('teddy bear'), '泰迪熊');
 });
 
+test('自己訓練的模型（Open Images 類別名稱）30 類都有中文名稱', () => {
+  const { id2label } = require('../models/own-detector-v2/config.json');
+  const names = Object.values(id2label);
+  assert.equal(names.length, 30);
+  names.forEach((name) => assert.match(labels.toChinese(name), /^[一-鿿]+$/, name));
+  assert.equal(labels.toChinese('Mobile phone'), '手機');
+  assert.equal(labels.toChinese('Computer mouse'), '滑鼠');
+});
+
 test('toChinese 遇到未知類別時回傳原字串', () => {
   assert.equal(labels.toChinese('spaceship'), 'spaceship');
 });

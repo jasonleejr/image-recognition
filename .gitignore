@@ -17,8 +17,10 @@ CLAUDE.md
 node_modules/
 coverage/
 
-# 執行時下載的模型與暫存檔（模型不包含在專案裡）
+# 執行時下載的模型與暫存檔（別人的模型不包含在專案裡）
 *.onnx
+# 例外：自己從零訓練的模型放在網站上，由網站自己提供下載
+!models/*/onnx/model.onnx
 *.log
 *.bak
 *.zip

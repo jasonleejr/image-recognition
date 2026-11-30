@@ -11,13 +11,16 @@ test('每一項能力都恰好有一個預設（最強）模型與一個輕量�
     assert.equal(tiers.filter((t) => t === 'light').length, 1, cap.id);
     const mobile = catalog.modelsFor(cap.id).filter((m) => m.tier === 'mobile');
     const alt = catalog.modelsFor(cap.id).filter((m) => m.tier === 'alt');
+    const own = catalog.modelsFor(cap.id).filter((m) => m.tier === 'own');
     if (cap.id === 'detect') {
       assert.deepEqual(mobile.map((m) => m.mobileDevice).sort(), ['wasm', 'webgpu']);
       assert.ok(alt.length > 0);
       alt.forEach((m) => assert.equal(m.classes, 80, m.key));
+      assert.equal(own.length, 1);
     } else {
       assert.equal(mobile.length, 0, cap.id);
       assert.equal(alt.length, 0, cap.id);
+      assert.equal(own.length, 0, cap.id);
     }
   });
 });
@@ -26,10 +29,25 @@ test('物件偵測預設用認得 365 類的 Objects365 版；每個偵測模型
   assert.equal(catalog.defaultModel('detect').classes, 365);
   assert.equal(catalog.defaultModel('detect', { constrained: true, mobileGpu: true }).classes, 365);
   assert.equal(catalog.modelsFor('detect').find((m) => m.tier === 'light').classes, 365);
-  catalog.modelsFor('detect').forEach((m) => {
-    assert.ok([80, 365].includes(m.classes), m.key);
-    assert.match(m.name, new RegExp(`${m.classes} 類`), m.key);
-    assert.equal(m.score.benchmark, m.classes === 365 ? 'Objects365 val' : 'COCO val2017', m.key);
+  catalog.modelsFor('detect')
+    .filter((m) => m.tier !== 'own')
+    .forEach((m) => {
+      assert.ok([80, 365].includes(m.classes), m.key);
+      assert.match(m.name, new RegExp(`${m.classes} 類`), m.key);
+      assert.equal(m.score.benchmark, m.classes === 365 ? 'Objects365 val' : 'COCO val2017', m.key);
+    });
+});
+
+test('自己從零訓練的偵測模型：放在網站自己的 models/ 資料夾，30 類，分數是本系統實測，不會被當成任何裝置的預設', () => {
+  const own = catalog.modelsFor('detect').find((m) => m.tier === 'own');
+  assert.equal(own.local, true);
+  assert.match(own.repo, /^own-detector-v\d+$/);
+  assert.equal(own.classes, 30);
+  assert.match(own.name, /30 類/);
+  assert.match(own.score.benchmark, /Open Images/);
+  assert.ok(own.threshold > 0 && own.threshold < 1);
+  [{}, { constrained: true }, { constrained: true, mobileGpu: true }, { appleMobile: true }].forEach((profile) => {
+    assert.notEqual(catalog.defaultModel('detect', profile).key, own.key, JSON.stringify(profile));
   });
 });
 
@@ -69,9 +87,14 @@ test('每個模型都有來源網址、授權、兩種裝置的精度與下載�
   });
 });
 
-test('每個模型都固定在 Hugging Face 的某個 commit，不會在背後換成沒驗證過的檔案', () => {
+test('每個模型都固定在 Hugging Face 的某個 commit，不會在背後換成沒驗證過的檔案；網站自己的模型用帶版本的資料夾名稱', () => {
   catalog.MODELS.forEach((m) => {
-    assert.match(m.revision, /^[0-9a-f]{40}$/, m.key);
+    if (m.local) {
+      assert.equal(m.revision, undefined, m.key);
+      assert.match(m.repo, /-v\d+$/, m.key);
+    } else {
+      assert.match(m.revision, /^[0-9a-f]{40}$/, m.key);
+    }
   });
 });
 

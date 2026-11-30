@@ -315,6 +315,29 @@
     return { model, raw, id2label: config.id2label, dispose: () => model.dispose() };
   }
 
+  /** 這個網站自己的模型資料夾（models/）的完整網址；背景執行緒也用這個網址。 */
+  function siteModelPath() {
+    return new URL('models/', root.location.href).href;
+  }
+
+  /**
+   * 放在這個網站 models/ 資料夾裡的模型（自己訓練的，catalog 的 local: true）：用 Transformers.js 的本機模型功能
+   * 從同一個網站下載，不經過 Hugging Face。只在建立這個模型的期間打開 allowLocalModels，
+   * 其他模型照舊只從 Hugging Face 固定的 commit 下載。
+   */
+  async function fromSite(hf, spec, options) {
+    const { env } = hf;
+    const previous = { allow: env.allowLocalModels, path: env.localModelPath };
+    env.allowLocalModels = true;
+    env.localModelPath = siteModelPath();
+    try {
+      return await hf.AutoModelForObjectDetection.from_pretrained(spec.repo, { ...options, local_files_only: true });
+    } finally {
+      env.allowLocalModels = previous.allow;
+      env.localModelPath = previous.path;
+    }
+  }
+
   /**
    * 依模型類型建立可執行物件；processor 與 model 分開載入的，自己做前後處理。
    * 每個檔案（模型、processor、tokenizer）都固定在 spec.revision 這個 commit。
@@ -328,7 +351,9 @@
     const task = catalog.findCapability(spec.capability).task;
     if (task === 'detr') {
       // 不載入函式庫的前處理：它固定把影像縮成 640，這裡要能用比較小的輸入（detect() 自己轉成模型要的格式）
-      const model = await hf.AutoModelForObjectDetection.from_pretrained(spec.repo, options);
+      const model = spec.local
+        ? await fromSite(hf, spec, options)
+        : await hf.AutoModelForObjectDetection.from_pretrained(spec.repo, options);
       return { model, dispose: () => model.dispose() };
     }
     if (task === 'embedding') {
@@ -411,6 +436,7 @@
           device,
           urls: verifiedUrls,
           ortVersion: RUNTIME.ortVersion,
+          siteModelPath: spec.local ? siteModelPath() : '',
           // 用攝影機一開始會用的輸入大小暖機，打開攝影機時第一張就能馬上出結果
           // （畫面的比例先照螢幕現在是直的還是橫的猜；猜錯只是第一張慢一點）
           warmSize: pacing.inputSize(
