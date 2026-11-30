@@ -27,10 +27,26 @@ def job_entry(plan):
          '--max-images', str(plan['val_images']), '--threads', '64'],
         ['train', '--data', '/tmp/train-data', '--val-data', '/tmp/val-data', '--out', '/kaggle/working/run',
          '--size', str(plan['size']), '--width', str(plan['width']), '--epochs', str(plan['epochs']),
-         '--batch', str(plan['batch']), '--workers', '4', '--eval-every', str(plan['eval_every'])],
+         '--batch', str(plan['batch']), '--workers', '4', '--eval-every', str(plan['eval_every']),
+         '--hours', str(plan['hours'])],
         ['export', '--run', '/kaggle/working/run'],
     ]
-    lines = ["if __name__ == '__main__':", f'    for step in {json.dumps(steps, ensure_ascii=False)}:', '        main(step)', '']
+    lines = [
+        "if __name__ == '__main__':",
+        '    import torch',
+        '    if not torch.cuda.is_available():',
+        "        raise SystemExit('沒有拿到 GPU（帳號要先完成手機驗證），停止以免在 CPU 上空跑')",
+        "    print('GPU:', torch.cuda.get_device_name(0), 'torch', torch.__version__, flush=True)",
+        f'    for step in {json.dumps(steps, ensure_ascii=False)}:',
+        "        print('==> 步驟', step[0], flush=True)",
+        '        try:',
+        '            main(step)',
+        '        except Exception as error:',
+        "            if step[0] != 'export':",
+        '                raise',
+        "            print('匯出 ONNX 失敗（權重 best.pt 已存好，可以在本機匯出）：', repr(error), flush=True)",
+        '',
+    ]
     return '\n'.join(lines)
 
 
@@ -40,7 +56,8 @@ def build(args):
     if ENTRY not in source:
         raise SystemExit('detector.py 的結尾改過了，找不到要替換的進入點')
     plan = {'classes': CLASSES, 'train_images': args.train_images, 'val_images': args.val_images, 'size': args.size,
-            'width': args.width, 'epochs': args.epochs, 'batch': args.batch, 'eval_every': args.eval_every}
+            'width': args.width, 'epochs': args.epochs, 'batch': args.batch, 'eval_every': args.eval_every,
+            'hours': args.hours}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, 'run.py'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(source.replace(ENTRY, job_entry(plan)))
@@ -57,15 +74,17 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description='產生 Kaggle 上的訓練工作')
     parser.add_argument('--user', required=True, help='Kaggle 帳號名稱')
-    parser.add_argument('--slug', default='own-detector-trial')
+    # 第二輪（2026-11-30）：第一輪 30 輪跑 28 分鐘、分數在最後幾輪停住，所以模型加寬、照片加大加多、訓練加長
+    parser.add_argument('--slug', default='own-detector-v2')
     parser.add_argument('--out', default=os.path.join(HERE, 'work', 'kaggle-job'))
-    parser.add_argument('--train-images', type=int, default=20000)
-    parser.add_argument('--val-images', type=int, default=2000)
-    parser.add_argument('--size', type=int, default=320)
-    parser.add_argument('--width', type=float, default=1.0)
-    parser.add_argument('--epochs', type=int, default=30)
+    parser.add_argument('--train-images', type=int, default=60000)
+    parser.add_argument('--val-images', type=int, default=3000)
+    parser.add_argument('--size', type=int, default=416)
+    parser.add_argument('--width', type=float, default=1.5)
+    parser.add_argument('--epochs', type=int, default=80)
     parser.add_argument('--batch', type=int, default=64)
     parser.add_argument('--eval-every', type=int, default=5)
+    parser.add_argument('--hours', type=float, default=7, help='訓練時間上限；Kaggle 一次最多 12 小時')
     build(parser.parse_args())
 
 
