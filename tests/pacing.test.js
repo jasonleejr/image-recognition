@@ -13,6 +13,21 @@ function feed(state, ms, times) {
   return next;
 }
 
+test('isTooSlow：已經縮到最小、平均仍超過目標 3 倍才建議換較輕的模型；資料不夠或還能再縮時不建議', () => {
+  const smallest = pacing.createPacer(Math.min(...pacing.SIDES));
+  assert.equal(pacing.isTooSlow(smallest), false);
+  // 實測：i7-8650U 內顯，D-FINE-M 在 384 每次約 675 毫秒
+  assert.equal(pacing.isTooSlow(feed(smallest, 675, 3)), true);
+  assert.equal(pacing.isTooSlow(feed(smallest, 675, 2)), false);
+  // D-FINE-S 約 290 毫秒：剛好超過 3 倍；自己訓練的模型約 130 毫秒：不提醒
+  assert.equal(pacing.isTooSlow(feed(smallest, 290, 3)), true);
+  assert.equal(pacing.isTooSlow(feed(smallest, 130, 5)), false);
+  // 還能縮小的時候先縮小，不提醒
+  const large = pacing.createPacer(pacing.FULL_SIDE);
+  assert.equal(pacing.isTooSlow({ ...large, averageMs: 675, samples: 5 }), false);
+  assert.equal(pacing.isTooSlow(null), false);
+});
+
 test('可用的輸入邊長都是 32 的倍數（D-FINE 的特徵圖最粗是 1/32），最大就是模型原本的 640', () => {
   assert.ok(pacing.SIDES.length >= 4);
   pacing.SIDES.forEach((side) => assert.equal(side % 32, 0, String(side)));

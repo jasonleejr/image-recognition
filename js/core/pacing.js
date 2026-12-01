@@ -50,6 +50,12 @@
   const SMOOTHING = 0.5;
   /** 換尺寸後略過幾次耗時不計。 */
   const SKIP_AFTER_CHANGE = 1;
+  /**
+   * 已經縮到最小、平均耗時仍超過目標的這個倍數（約每秒 3.7 次以下）時，畫面上建議換較輕的模型：
+   * 輸入不能再縮了，只有換模型才會明顯變快（2026-12-01 實測 i7-8650U 內顯、輸入 384：
+   * D-FINE-M 每秒 1.7 次、D-FINE-S 3.2 次、自己訓練的模型 7.2 次）。
+   */
+  const TOO_SLOW_RATIO = 3;
 
   /** @param {number} side @returns {number} 清單上最接近的一級 */
   function nearestSide(side) {
@@ -124,5 +130,15 @@
     return Object.freeze({ ...state, averageMs, samples });
   }
 
-  return Object.freeze({ SIDES, FULL_SIDE, FULL_SIZE, TARGET_MS, createPacer, initialSide, inputSize, step });
+  /**
+   * 輸入已經縮到最小、累積夠多次、平均仍遠超過目標：這個模型在這台裝置上跟不上攝影機，該建議換較輕的模型。
+   * @param {Readonly<Pacer> | null} state
+   * @param {{ targetMs?: number }} [options]
+   * @returns {boolean}
+   */
+  function isTooSlow(state, { targetMs = TARGET_MS } = {}) {
+    return Boolean(state) && state.side === SIDES[0] && state.samples >= MIN_SAMPLES && state.averageMs > targetMs * TOO_SLOW_RATIO;
+  }
+
+  return Object.freeze({ SIDES, FULL_SIDE, FULL_SIZE, TARGET_MS, createPacer, initialSide, inputSize, step, isTooSlow });
 });

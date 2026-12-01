@@ -158,7 +158,11 @@
        */
       async infer(source, { live = false } = {}) {
         const mine = generation;
-        const size = live ? pacing.inputSize(await liveSide(), aspectOf(source)) : pacing.FULL_SIZE;
+        // 模型訓練時的輸入邊長（catalog 的 fullSide，沒寫就是 D-FINE 的 640）：圖片用它，攝影機不超過它
+        const full = picker.current().fullSide || pacing.FULL_SIDE;
+        const size = live
+          ? pacing.inputSize(Math.min(await liveSide(), full), aspectOf(source))
+          : Object.freeze({ width: full, height: full });
         if (live) {
           tracker.markCapture();
         }
@@ -170,7 +174,8 @@
         if (live && mine === generation) {
           const ms = performance.now() - startedAt;
           pacer = pacer ? pacing.step(pacer, ms) : pacer;
-          stats = Object.freeze({ ms, width: size.width, height: size.height });
+          // tooSlow：輸入已經縮到最小還是跟不上，畫面上建議換較輕的模型
+          stats = Object.freeze({ ms, width: size.width, height: size.height, tooSlow: pacing.isTooSlow(pacer) });
         }
         return Object.freeze({ raw, live });
       },
@@ -198,7 +203,10 @@
         const chips = detection.countByClass(visible(result)).map((c) => ({ text: `${c.name} ×${c.count}`, color: detection.colorForLabel(c.label) }));
         return { text: headline(result), chips };
       },
-      /** @returns {{ ms: number, width: number, height: number } | null} 最近一次攝影機辨識花的時間（毫秒）與輸入的寬高 */
+      /**
+       * @returns {{ ms: number, width: number, height: number, tooSlow: boolean } | null}
+       *   最近一次攝影機辨識花的時間（毫秒）、輸入的寬高，以及是不是該建議換較輕的模型
+       */
       liveStats() {
         return stats;
       },

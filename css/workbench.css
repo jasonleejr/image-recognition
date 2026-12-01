@@ -235,6 +235,11 @@ body:has(#status[data-tone="busy"]) .viewer::after {
   color: var(--amber);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  /* 「太慢」的提示比較長：窄螢幕上不超出影像區，放不下的部分顯示成「…」 */
+  max-width: calc(100% - 60px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fps:empty {

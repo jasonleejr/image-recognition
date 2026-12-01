@@ -282,7 +282,14 @@
     const mode = currentMode();
     const stats = mode.liveStats ? mode.liveStats() : null;
     const rate = `${app.fps.fps.toFixed(1)} 次/秒`;
-    return stats ? `${rate} · ${Math.round(stats.ms)} 毫秒 · ${stats.width}×${stats.height}` : rate;
+    if (!stats) {
+      return rate;
+    }
+    // 輸入已經縮到最小還是很慢：只有換模型才會明顯變快。提示取代毫秒與大小，手機的窄螢幕上也放得下
+    if (stats.tooSlow) {
+      return `${rate} · 太慢：可換較輕的模型`;
+    }
+    return `${rate} · ${Math.round(stats.ms)} 毫秒 · ${stats.width}×${stats.height}`;
   }
 
   function showFps(kind) {

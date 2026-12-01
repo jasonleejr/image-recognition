@@ -46,6 +46,9 @@ test('自己從零訓練的偵測模型：放在網站自己的 models/ 資料�
   assert.match(own.name, /30 類/);
   assert.match(own.score.benchmark, /Open Images/);
   assert.ok(own.threshold > 0 && own.threshold < 1);
+  // 圖片與暫停的畫面用訓練時的大小 416，不用 D-FINE 的 640
+  assert.equal(own.fullSide, 416);
+  assert.equal(own.fullSide % 32, 0);
   [{}, { constrained: true }, { constrained: true, mobileGpu: true }, { appleMobile: true }].forEach((profile) => {
     assert.notEqual(catalog.defaultModel('detect', profile).key, own.key, JSON.stringify(profile));
   });

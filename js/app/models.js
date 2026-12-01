@@ -60,11 +60,12 @@
   const cpuOnly = appleMobileDevice || safety.forceCpu;
 
   /**
-   * 手機、平板的物件偵測在專用的背景執行緒（detect-worker.js）裡執行，在那裡可以用顯示卡，
-   * 主執行緒只負責畫攝影機畫面。需要 module Worker、OffscreenCanvas 與 createImageBitmap；直接開 index.html 時不能用。
+   * 物件偵測在專用的背景執行緒（detect-worker.js）裡執行，在那裡可以用顯示卡，主執行緒只負責畫攝影機畫面。
+   * 原本只有手機、平板這樣做；2026-12-01 實測電腦（i7-8650U 內顯，D-FINE-M，輸入 384）在主執行緒辨識時，
+   * 主執行緒有 25% 的時間被佔住，攝影機畫面只剩每秒 18 格、最久卡 143 毫秒，所以電腦也改成在背景執行緒辨識。
+   * 需要 module Worker、OffscreenCanvas 與 createImageBitmap；直接開 index.html 時不能用。
    */
   const detectWorkerReady =
-    constrainedDevice &&
     typeof root.Worker === 'function' &&
     typeof root.OffscreenCanvas === 'function' &&
     typeof root.createImageBitmap === 'function' &&
@@ -431,7 +432,7 @@
     const hf = await library();
     if (usesDetectWorker(spec)) {
       try {
-        return await root.VisionApp.detectClient.create({
+        const created = await root.VisionApp.detectClient.create({
           spec,
           device,
           urls: verifiedUrls,
@@ -447,6 +448,7 @@
           // 背景執行緒出錯或被系統停掉：從快取拿掉，下次辨識時重新建立
           onDead: () => forget(spec.key),
         });
+        return await keepWorkerOrUseMainGpu(created, spec);
       } catch (workerError) {
         // 背景執行緒起不來或模型建立失敗：改回主執行緒（iPhone 上主執行緒是 CPU 背景執行，畫面一樣不會停住），
         // 原因記在 fallbackReason，狀態列會註明
@@ -474,6 +476,24 @@
         throw loadFailure('模型初始化失敗', cpuError);
       }
     }
+  }
+
+  /**
+   * 電腦上，有些瀏覽器只在主執行緒提供顯示卡：背景執行緒只能用 CPU、主執行緒卻有顯示卡時，
+   * 改回原本的做法（主執行緒用顯示卡），不讓電腦因為改用背景執行緒反而變成 CPU、變慢。
+   * 手機、平板維持背景執行緒（那裡畫面不卡比較重要，原本就是這樣）。
+   */
+  async function keepWorkerOrUseMainGpu(created, spec) {
+    if (deviceProfile.constrained || created.device !== 'wasm') {
+      return created;
+    }
+    const mainDevice = catalog.deviceFor(spec, await initBackend(), { appleMobile: deviceProfile.appleMobile });
+    if (mainDevice !== 'webgpu') {
+      return created;
+    }
+    await created.dispose();
+    const hf = await library();
+    return { ...(await create(hf, spec, mainDevice)), device: mainDevice };
   }
 
   /** 背景執行緒已經不能用：從快取與「留在記憶體」的清單拿掉，下次需要時重新建立。 */
